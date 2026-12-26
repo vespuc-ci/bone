@@ -1,6 +1,9 @@
 namespace bone
 
-priv fn check_range(name: str, body: str, vars: Vec<Binding>, line: u64) fails { Invalid } {
+@derive(Copy, std.Json)
+priv struct Bounds { min: f64, max: f64 }
+
+priv fn check_range(name: str, body: str, vars: Vec<Binding>, line: u64) -> Bounds fails { Invalid } {
     let bounds = body.split(",")
     if bounds.len() != 2 { fail problem(line,"range $name = minimum, maximum") }
     let value = expr_lookup(vars,name,line)?
@@ -11,6 +14,7 @@ priv fn check_range(name: str, body: str, vars: Vec<Binding>, line: u64) fails {
         let unit = if value.kind == 1 { "mm" } else if value.kind == 2 { "deg" } else { "" }
         fail Invalid { code:"E_RANGE",message:"line $line: $name = ${value.value}$unit; expected $lo..$hi$unit" }
     }
+    Bounds { min:lo, max:hi }
 }
 
 priv fn read_contour(body: str, vars: Vec<Binding>, line: u64) -> Contour fails { Invalid } {

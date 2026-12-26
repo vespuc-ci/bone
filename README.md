@@ -58,6 +58,21 @@ sed 's/enamel = 1.5,/enamel = 0.026,/' out/bad.bone > out/fixed.bone
 
 Help and version are plain text. On success, `check` and `export` return 0 and print JSON on stdout. Inspect `parts`, `triangles` and `bytes_written`; open `out/fixed.glb` to verify the model. The bad input returns 2, with empty stdout and an `E_DOCUMENT` JSON error on stderr pointing to the paint line. File errors return 1. Restoring `0.026` changes only that factor. The dimension edit above is independent: the upper arm follows the hinge while the foot stays fixed.
 
+### Inspect fields without writing a model
+
+```sh
+./out/csbone inspect examples/lamp.bone C
+./out/csbone inspect examples/lamp.bone A
+./out/csbone inspect examples/armchair.bone C
+```
+
+`inspect MODEL A|C` validates the whole document like `check`. On success it prints one JSON line with `schema_version: 1`, `style` and `fields` in declaration order. There is one entry per effective `param` and one per explicit `anchor` coordinate. Generated part endpoints and inline geometry arguments are not fields.
+
+- `name` identifies the logical field. `definition_id` identifies the active definition within the document, independent of line numbers. For example, `rod` resolves to `param:rod` (5 mm, `style_override: null`) in C and `style:A:rod` (7 mm, `style_override: "A"`) in A.
+- `source.line` is one-based. `[source.start_byte, source.end_byte)` is the zero-based UTF-8 byte span of `expression` in the original file, excluding surrounding whitespace. Match spans to the exact input revision; inspect again after changes.
+- `value` and the inclusive `bounds.min` / `bounds.max` use the same normalized `unit`: `mm` for `kind: "length"`, `deg` for `angle`, `""` for `scalar`. `bounds` is the intersection of evaluated `range` declarations, or `null` if none apply. Changing `arm` or `allowance` changes the armchair's `width` bounds.
+- `editable` identifies a literal parameter or style override, not a guarantee that a new value will validate. Expressions and all anchor coordinates are read-only. For example, `anchor:elbow.y` reports `root.y + rise`, `computed: true` and a value of 285 mm. `inspect` never edits the source.
+
 ## Limits
 
 Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. `export` refuses to overwrite its target and writes through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
@@ -70,7 +85,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Document syntax
 
-`0.6.0-dev.4a` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
+`0.6.0-dev.4b` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
 
 ```text
 model Stand

@@ -1,6 +1,6 @@
 namespace bone
 
-priv const VERSION: str = "0.6.0-dev.4a"
+priv const VERSION: str = "0.6.0-dev.4b"
 
 @derive(std.Json)
 priv struct Invalid { code: str, message: str }
@@ -8,7 +8,10 @@ priv struct Invalid { code: str, message: str }
 @derive(std.Json)
 priv struct AssemblyReport { style: str, parts: Vec<str>, triangles: u64, bytes_written: u64 }
 
-priv const USAGE: str = "csbone check MODEL A|C\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+@derive(std.Json)
+priv struct Inspection { schema_version: u64, style: str, fields: Vec<Field> }
+
+priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -33,13 +36,19 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("csbone $VERSION\n")?; return }
     if args.is_empty() || (args.len() == 1 && args[0] == "--help") { std.sys.Stdio.write_out(USAGE)?; return }
     let write = args[0] == "export"
-    if !(write && args.len() == 4) && !(args[0] == "check" && args.len() == 3) {
+    let inspect = args[0] == "inspect"
+    if !(write && args.len() == 4) && !((inspect || args[0] == "check") && args.len() == 3) {
         fail Invalid { code: "E_USAGE", message: USAGE }
     }
     let source = std.sys.Fs.read_regular_bounded(args[1], 65536)?
     let text = source.to_str()?
-    let d = document(text,args[2]) catch {
+    let d = document(text,args[2],inspect) catch {
         Invalid { code,message } => fail Invalid { code,message:"${args[1]}: $message" },
+    }
+    if inspect {
+        let report = Inspection { schema_version:1, style:args[2].clone(), fields:move d.fields }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
     }
     let names: Vec<str> = []
     let triangles: u64 = 0
