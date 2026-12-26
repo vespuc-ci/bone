@@ -1,0 +1,9 @@
+model Folio
+param middle = 320mm
+range middle = 220mm,470mm
+paint ash = 0.53,0.32,0.17,0,0.47
+paint navy = 0.025,0.07,0.12,0.1,0.38
+part side navy = box 22mm,720mm,280mm,1mm | at 399mm,0mm,0mm | mirror x
+part bottom ash = box 776mm,24mm,270mm,1mm | at 0mm,40mm,0mm
+part deck ash = box 776mm,24mm,270mm,1mm | at 0mm,middle,0mm
+part top ash = box 776mm,24mm,270mm,1mm | at 0mm,696mm,0mm
