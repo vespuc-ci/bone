@@ -6,6 +6,7 @@ priv struct Recipe { args: Vec<str>, body: str, scope: u64, line: u64 }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Document {
+    picks: Vec<Pick> = [],
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
@@ -230,6 +231,7 @@ priv fn place_shape(mut doc: Document, name: str, mat: u64, clauses: Vec<str>, f
     for j in 1..clauses.len() {
         let (op,arg) = command(clauses[j])
         if op == "face" { faces.push(arg.clone()); continue }
+        if op == "nudge" || op == "turn" || op == "snap" { continue }
         if !seen.insert(op.clone()) { fail problem(line,"duplicate placement '$op'") }
         if op == "repeat" || op == "mirror" { continue }
         if op == "rotate" { rotation = triple(arg,doc.vars,2,line)?; continue }
@@ -271,6 +273,23 @@ priv fn place_shape(mut doc: Document, name: str, mat: u64, clauses: Vec<str>, f
             s.mesh.indices[k+1] = tmp
         }
         for uv in mut s.mesh.uv { uv.sign = -uv.sign }
+    }
+    // Apply world-space edits after reflection, before exporting any attachments.
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op != "nudge" && op != "turn" && op != "snap" { continue }
+        let (who,value) = command(arg)
+        if who != "*" && who != name { continue }
+        let origin = add(transform(b,s.start),shift)
+        if op == "turn" {
+            let r = triple(value,doc.vars,2,line)?
+            b = Basis { x:rotate_xyz(b.x,r),y:rotate_xyz(b.y,r),z:rotate_xyz(b.z,r) }
+            shift = sub(origin,transform(b,s.start))
+        } else if op == "snap" {
+            shift = sub(point_ref(value,doc.vars,line)?,transform(b,s.start))
+        } else {
+            shift = add(shift,triple(value,doc.vars,1,line)?)
+        }
     }
     for f in faces {
         let tokens = words(f)
@@ -323,7 +342,9 @@ priv fn place_shape(mut doc: Document, name: str, mat: u64, clauses: Vec<str>, f
     doc.parts.push(Part { name:name.clone(),mesh:move s.mesh,extra:move extra })
 }
 
-priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, line: u64) fails { Invalid } {
+priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, span: SourceSpan) fails { Invalid } {
+    let line = span.line
+    let first = doc.parts.len()
     let mat = paint_index(doc.paints,ink,line)?
     let clauses = body.split("|")
     let count: u64 = 1
@@ -349,15 +370,25 @@ priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, line: u64)
         let index_slot = doc.vars.len()
         if indexed { doc.vars.push(Binding { name:"i",amount:Qty { kind:0,value:i.to_f64() } }) }
         place_shape(mut doc,id,mat,clauses,"",line)?
+        record_pick(mut doc,id,name,span,i,indexed,"")?
         if !mirror.is_empty() {
             let twin = "${id}_mirror"
             if !doc.names.insert(twin.clone()) { fail problem(line,"duplicate name $twin") }
             place_shape(mut doc,twin,mat,clauses,mirror,line)?
+            record_pick(mut doc,twin,name,span,i,indexed,mirror)?
         }
         if indexed {
             // Keep the exported anchors; retire only this instance's index.
             doc.vars[index_slot].name = ""
         }
+    }
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op != "nudge" && op != "turn" && op != "snap" { continue }
+        let (who,_) = command(arg)
+        if who == "*" { continue }
+        let found = for k in first..doc.parts.len() { if doc.parts[k].name == who { break true } } else { false }
+        if !found { fail problem(line,"unknown instance '$who'") }
     }
 }
 
@@ -556,7 +587,7 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         if !shapes.contains(kind) || body.contains("|") { fail problem(line,"component requires a single shape") }
         doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line })
     } else if op == "part" && h.len() == 3 {
-        make_parts(mut doc,name,h[2],body,line)?
+        make_parts(mut doc,name,h[2],body,SourceSpan { line,start_byte:end-body.len(),end_byte:end })?
     } else { fail problem(line,"invalid declaration '$op'") }
 }
 

@@ -1,0 +1,150 @@
+namespace bone
+
+// One row per emitted node, never infer ancestry from a generated suffix.
+@derive(std.Json)
+priv struct Pick {
+    node: u64, instance: str, group: str, source: SourceSpan,
+    repeat_index: Option<u64>, mirror_axis: str, start_mm: Vec<f64>, end_mm: Vec<f64>
+}
+
+@derive(std.Json)
+priv struct Selection { schema_version: u64, style: str, revision: str, parts: Vec<Pick> }
+
+priv fn record_pick(mut doc: Document, id: str, name: str, span: SourceSpan, index: u64, indexed: bool, flip: str) fails { Invalid } {
+    let a = point_ref("${id}.start",doc.vars,span.line)?
+    let b = point_ref("${id}.end",doc.vars,span.line)?
+    doc.picks.push(Pick { node:doc.parts.len()-1,instance:"one:$id",group:"group:$name",source:span,
+        repeat_index:if indexed { .Some(index) } else { .None },mirror_axis:flip.clone(),start_mm:components(a),end_mm:components(b) })
+}
+
+priv fn selected(doc: Document, target: str) -> Vec<u64> fails { Invalid } {
+    let ids: Vec<u64> = []
+    for p in doc.picks {
+        if target == p.instance || target == p.group { ids.push(p.node) }
+    }
+    if ids.is_empty() { fail Invalid { code:"E_SELECTION",message:"unknown selection '$target'" } }
+    ids
+}
+
+priv fn selection(text: str, style: str, target: Option<str>) -> str fails { Invalid } {
+    let doc = document(text,style,false)?
+    let rows: Vec<Pick> = []
+    if target is .Some(key) {
+        for i in selected(doc,key)? { rows.push(doc.picks[i].clone()) }
+    } else { rows = move doc.picks }
+    std.json.encode(Selection { schema_version:1,style:style.clone(),revision:revision(text),parts:move rows })
+}
+
+// A lock covers resolved geometry in the active style, not a declaration string.
+priv fn same_geometry(before: Document, i: u64, after: Document, j: u64) -> bool {
+    let a = before.picks[i]
+    let b = after.picks[j]
+    if a.instance != b.instance || a.group != b.group || a.mirror_axis != b.mirror_axis { return false }
+    for k in 0..3 {
+        if a.start_mm[k] != b.start_mm[k] || a.end_mm[k] != b.end_mm[k] { return false }
+    }
+    let x = before.parts[i].mesh
+    let y = after.parts[j].mesh
+    if x.points.len() != y.points.len() || x.indices.len() != y.indices.len() { return false }
+    for k in 0..x.points.len() {
+        let u = x.points[k]
+        let v = y.points[k]
+        if u.x != v.x || u.y != v.y || u.z != v.z { return false }
+    }
+    for k in 0..x.indices.len() { if x.indices[k] != y.indices[k] { return false } }
+    true
+}
+
+priv fn guard_geometry(before: Document, after: Document, locks: str) fails { Invalid } {
+    if locks == "-" { return }
+    let seen: Set<str> = Set.new()
+    for key in locks.split(",") {
+        if !seen.insert(key.clone()) { fail Invalid { code:"E_SELECTION",message:"duplicate lock" } }
+        let old = selected(before,key)?
+        let fresh: Vec<u64> = selected(after,key) ?? []
+        let err = Invalid { code:"E_LOCKED",message:"cannot preserve $key" }
+        if fresh.len() != old.len() { fail move err }
+        for k in 0..old.len() {
+            if !same_geometry(before,old[k],after,fresh[k]) { fail Invalid { code:"E_LOCKED",message:"geometry changed: $key" } }
+        }
+    }
+}
+
+priv struct ModelChange { op: str, target: str, value: str, locks: str }
+
+priv fn model_source(text: str, style: str, request: ModelChange) -> str fails { Invalid } {
+    let op = request.op
+    let target = request.target
+    let value = request.value
+    if value.contains("\n") || value.contains("\r") || value.len() > 2048 || value.contains("=") {
+        fail Invalid { code:"E_VALUE",message:"expected one expression or declaration body" }
+    }
+    let before = document(text,style,false)?
+    let next = if op == "edit" {
+        edited_source(text,style,Edit { definition_id:target.clone(),value:value.clone() })?
+    } else if op == "nudge" || op == "turn" || op == "snap" {
+        if value.contains("|") { fail Invalid { code:"E_VALUE",message:"expected one transform" } }
+        let ids = selected(before,target)?
+        let p = before.picks[ids[0]]
+        let who = if target == p.group { "*" } else { before.parts[p.node].name.clone() }
+        let end = p.source.end_byte
+        "${text[0..end]} | $op $who $value${text[end..text.len()]}"
+    } else { definition_change(text,request)? }
+    if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_VALUE",message:"document too large" } }
+    let after = document(next,style,false)?
+    guard_geometry(before,after,request.locks)?
+    return move next
+}
+
+// Whole-definition changes use kind:name, never an instance or caller byte offset.
+priv fn definition_change(text: str, request: ModelChange) -> str fails { Invalid } {
+    let op = request.op
+    let target = request.target
+    let value = request.value
+    let key = target.split(":")
+    let allowed: Vec<str> = ["part","profile","anchor","row","contour","meridian","project"]
+    if key.len() != 2 || !allowed.contains(key[0]) { fail Invalid { code:"E_SELECTION",message:"expected kind:name" } }
+    let kind = key[0]
+    let name = key[1]
+    for token in name.split(".") { identifier(token,0)? }
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    if op == "add" {
+        let sep = if text.ends_with("\n") { "" } else { eol.clone() }
+        if kind == "part" {
+            let (ink,body) = command(value)
+            identifier(ink,0)?
+            return "$text$sep$kind $name $ink = $body$eol"
+        }
+        return "$text$sep$kind $name = $value$eol"
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text,mut at)
+        let row = text[start..end].trim_end()
+        let kv = row.split("=")
+        if kv.len() != 2 { continue }
+        let head = words(kv[0])
+        if head.len() < 2 || head[0] != kind || head[1] != name { continue }
+        if op == "delete" && value == "-" { return "${text[0..start]}${text[at..text.len()]}" }
+        let body = kv[1].trim()
+        let stop = start+row.len()
+        if op == "replace" { return "${text[0..stop-body.len()]}$value${text[stop..text.len()]}" }
+        if op == "duplicate" && kind == "part" && head.len() == 3 {
+            identifier(value,0)?
+            let copy = body.split("|")
+            for j in 1..copy.len() {
+                let (action,arg) = command(copy[j])
+                if action != "nudge" && action != "turn" && action != "snap" { continue }
+                let (who,amount) = command(arg)
+                if who == "*" { continue }
+                if !who.starts_with(name) { fail problem(0,"ambiguous copy target") }
+                copy[j] = " $action $value${who[name.len()..who.len()]} $amount"
+            }
+            let shape = std.text.join(copy,"|")
+            return "${text[0..end]}${eol}part $value ${head[2]} = $shape${text[end..text.len()]}"
+        }
+        fail Invalid { code:"E_USAGE",message:"unsupported definition operation" }
+    }
+    fail Invalid { code:"E_SELECTION",message:"unknown definition '$target'" }
+}

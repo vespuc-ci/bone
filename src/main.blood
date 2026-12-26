@@ -1,6 +1,6 @@
 namespace bone
 
-priv const VERSION: str = "0.6.0-dev.4e"
+priv const VERSION: str = "0.6.0-dev.5a"
 priv const DOCUMENT_LIMIT: u64 = 65536
 
 @derive(std.Json)
@@ -38,7 +38,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -72,6 +72,8 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     let edit = args[0] == "edit"
     let context = args[0] == "context"
     let valid = match args[0] {
+        "select" => args.len() == 3 || args.len() == 4,
+        "model" => args.len() == 9,
         "check" | "inspect" => args.len() == 3,
         "bindings" => args.len() == 3 || args.len() == 4,
         "export" => args.len() == 4,
@@ -84,6 +86,20 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     }
     let source = std.sys.Fs.read_regular_bounded(args[1], DOCUMENT_LIMIT)?
     let text = source.to_str()?
+    if args[0] == "select" {
+        let report = selection(text,args[2],args.get_cloned(3))?
+        std.sys.Stdio.write_out("$report\n")?
+        return
+    }
+    if args[0] == "model" {
+        if revision(text) != args[3] { fail Invalid { code:"E_REVISION",message:"source changed; select again" } }
+        let request = ModelChange { op:args[4].clone(),target:args[5].clone(),value:args[6].clone(),locks:args[7].clone() }
+        let next = model_source(text,args[2],request)?
+        save(args[8],next)?
+        let report = EditReport { schema_version:1,style:args[2].clone(),definition_id:args[5].clone(),source_revision:args[3].clone(),revision:revision(next),bytes_written:next.len() }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     if edit {
         if revision(text) != args[3] {
             fail Invalid { code:"E_REVISION", message:"source changed; inspect it again" }
