@@ -1,0 +1,68 @@
+model Riviera
+param wheelbase = 238mm
+range wheelbase = 220mm,300mm
+param axle = 42mm
+param bar = wheelbase-40mm
+paint coral = 0.78,0.105,0.047,0.13,0.24
+paint cream = 0.94,0.8,0.54,0.06,0.28
+paint chrome = 0.72,0.77,0.8,0.86,0.24
+paint tyre = 0.016,0.019,0.022,0,0.74
+paint leather = 0.109,0.038,0.018,0,0.46
+paint shadow = 0.042,0.047,0.056
+paint glass = 1,0.84,0.51,0.12,0.15
+paint red = 0.72,0.018,0.009,0,0.22
+
+# Wheel axis is local Y. The polished rim projects on both sides.
+component wheel r = cylinder r,24mm,10mm
+member rim cream = cylinder r-10mm,25mm,3mm | at 0mm,-0.5mm,0mm
+member recess shadow = cylinder r-16mm,26mm,1.5mm | at 0mm,-1mm,0mm
+member drum chrome = cylinder r-19mm,28mm,4mm | at 0mm,-2mm,0mm
+member hub coral = cylinder 12mm,31mm,3mm | at 0mm,-3.5mm,0mm
+member nut chrome = cylinder 6mm,35mm,1.5mm | at 0mm,-5.5mm,0mm
+part rear tyre = wheel axle | at 0mm,axle,-12mm | rotate 90deg,0deg,0deg
+part front tyre = wheel axle | at wheelbase,axle,-12mm | rotate 90deg,0deg,0deg
+
+# A low step and a curved pressed-steel leg shield.
+param deck = wheelbase-94mm
+part floor coral = plate deck,12mm,78mm,24mm,6mm,4mm | at 34mm+deck/2,36mm,0mm
+part sill chrome = plate deck,2mm,79mm,24mm,0.8mm | at floor.start | offset 0mm,7mm,0mm
+part runner shadow = plate deck-30mm,2mm,5mm,2mm,0.7mm | at floor.end | offset 0mm,0mm,-24mm | linear 5,0mm,0mm,12mm
+row shield = 16mm,0mm,0mm; 12mm,0mm,-36mm; -2mm,0mm,-53mm; -8mm,0mm,-50mm; -9mm,0mm,-32mm; -6mm,0mm,0mm; -9mm,0mm,32mm; -8mm,0mm,50mm; -2mm,0mm,53mm; 12mm,0mm,36mm
+row toe = copy shield; 1,1,0.65; bar-42mm,37mm,0mm
+row sweepUp = copy shield; 1,1,0.78; bar-19mm,46mm,0mm
+row knee = copy shield; 1,1,0.96; bar-11mm,87mm,0mm
+row chest = copy shield; 1,1,1; bar+7mm,148mm,0mm
+row top = copy shield; 1,1,0.89; bar+3mm,172mm,0mm
+row crest = copy shield; 1,1,0.63; bar,178mm,0mm
+part shieldPanel coral = skin closed,3,toe,sweepUp,knee,chest,top,crest
+part nose cream = loft (9mm,12mm):0mm, (15mm,13mm):8mm, (14mm,12mm):46mm, (10mm,9mm):63mm, (6mm,5mm):66mm | at bar+17mm,101mm,0mm | rotate 0deg,0deg,-4deg
+part vent shadow = plate 3mm,3mm,15mm,1mm,0.6mm | at bar+30mm,118mm,0mm | rotate 0deg,0deg,-90deg | linear 3,0.45mm,5mm,0mm
+
+# The rear pod and the saddle stay on the rear axle.
+part bridge coral = form 49mm,72mm,67mm,20mm,1.15,-41deg,0deg | at 75mm,43mm,0mm | rotate 0deg,0deg,12deg
+part cowl coral = loft (66mm,32mm):0mm, (76mm,41mm):7mm, (79mm,45mm):21mm, (75mm,43mm):34mm, (61mm,35mm):49mm, (52mm,30mm):54mm | at 8mm,79mm,0mm
+part cheek coral = loft (69mm,27mm):0mm, (72mm,33mm):8mm, (69mm,35mm):19mm, (61mm,31mm):29mm, (44mm,23mm):37mm, (21mm,12mm):41mm, (7mm,4mm):42mm | at 3mm,91mm,17mm | rotate 90deg,0deg,0deg | mirror z
+part flash chrome = sweep 1.6mm,(-38mm,94mm,54.1mm),(-15mm,95mm,60.5mm),(20mm,94mm,60.5mm),(44mm,90mm,54.1mm) | mirror z
+part seam cream = plate 128mm,5mm,67mm,30mm,2mm | at 12mm,131mm,0mm
+part saddle leather = plate 132mm,20mm,70mm,31mm,6mm,11mm | at seam.end
+part strap shadow = plate 10mm,21mm,71mm,4mm,3mm | at seam.end | offset -11mm,0mm,0mm
+part tail chrome = cylinder 11mm,8mm,2mm | at -61mm,108mm,0mm | rotate 0deg,0deg,90deg
+part stop red = cylinder 9mm,6mm,2.5mm | follow tail.end
+part exhaust chrome = cylinder 6.5mm,79mm,3mm | at 19mm,28mm,-21mm | rotate 0deg,0deg,83deg
+part outlet shadow = cylinder 4mm,2mm | follow exhaust.end
+
+# An arc around the front axle, then a single-sided suspension.
+part fender coral = form 10mm,115.715mm,39mm,4.8mm,0.9,130deg,0deg | at front.end | offset -46.222mm,21.554mm,-12mm | rotate 0deg,0deg,-25deg
+part edge chrome = form 3mm,115.715mm,3mm,1.5mm,1,130deg,0deg | at fender.start | offset 0mm,0mm,18.5mm | rotate 0deg,0deg,-25deg | mirror z
+part fork chrome = sweep 5mm,(front.end.x,axle,20mm),(bar+14mm,124mm,20mm)
+part boot coral = cylinder 8mm,45mm,3mm | at fork.start | rotate 0deg,0deg,17.5deg
+part bolt chrome = cylinder 7mm,14mm,2mm | follow front.end
+part column chrome = cylinder 9mm,28mm,3mm | at bar,171mm,0mm
+part headset coral = plate 31mm,22mm,80mm,14mm,8mm,9mm | at bar,189mm,0mm
+part grip tyre = cylinder 7mm,31mm,2mm | at bar,199mm,37mm | rotate 90deg,0deg,0deg | mirror z
+part plug chrome = cylinder 6mm,3mm,1mm | follow grip.end | mirror z
+part lamp coral = cylinder 20mm,32mm,9mm | at bar-17mm,202mm,0mm | rotate 0deg,0deg,-90deg
+part bezel chrome = cylinder 19mm,6mm,2mm | follow lamp.end
+part lens glass = cylinder 16mm,6mm,2.8mm | follow bezel.end
+part stem chrome = sweep 1.6mm,(bar,204mm,31mm),(bar+3mm,232mm,54mm) | mirror z
+part mirror chrome = cylinder 10mm,5mm,2mm | at stem.end | rotate 0deg,0deg,-80deg | mirror z

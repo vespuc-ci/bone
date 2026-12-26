@@ -140,7 +140,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Document syntax
 
-`0.6.0-dev.4e` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
+Examples: [radio](examples/radio.bone), [scooter](examples/scooter.bone), [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
 
 ```text
 model Stand
@@ -163,27 +163,71 @@ part knob brass = sphere 12mm | at post.end
   immediately below its `param` line; any other statement in between, or a unit-kind
   change, rejects the document. `range name = lo, hi` bounds a value (inclusive); bounds
   may be expressions.
-- `paint name [plain|weave|walnut|weave_dyed|walnut_dyed] = r, g, b, metallic, roughness`:
-  linear 0-1 factors. `plain` is the default. `weave` and `walnut` are neutral; the
+- `paint name [plain|weave|walnut|weave_dyed|walnut_dyed] = r, g, b[, metallic, roughness]`:
+  linear 0-1 factors. Omit the last two together for metallic 0 and roughness 0.5.
+  `plain` is the default. `weave` and `walnut` are neutral; the
   `_dyed` variants use tinted maps. RGB and roughness multiply the map; `1` keeps the
   map value.
 - `part name paint = shape ...`: `box w, h, d[, bevel]`, `cylinder r, h[, bevel]`,
-  `sphere r`, `cone rBottom, rTop, h`. Box and cylinder bevels default per style;
+  `sphere r`, `cone rBottom, rTop, h`. Default bevel: 14% (A) or 3.5% (C) of the smallest
+  box dimension or the smaller of cylinder diameter and height;
   explicit `0mm` means a sharp edge.
 - `profile name = radiusX[, radiusZ]` defines a circle or ellipse. `loft p1:h1, p2:h2, ...`
-  joins sections in increasing Y and caps the ends.
+  joins sections in increasing Y and caps the ends. For one-off sections use a radius or
+  `(rx,rz)` instead of a profile name, e.g. `loft 2cm:0mm, (lip,lip/2):50mm`.
 - `anchor name = x, y, z` defines a point. `sweep r, start, end` is a straight tube; two
-  extra point names select a cubic Bezier path with a circular section.
+  extra points select a cubic Bezier path with a circular section. Mix point names and
+  inline length triples, e.g. `sweep 2mm, root, (root.x,30mm,0mm)`.
 - Placement: `| at name` or `| at x, y, z` puts the part origin at the target;
   `| from end` selects the far end. Without `at`, sections and paths keep their own
   coordinates. `| rotate x, y, z` rotates about X, Y, Z in degrees. `| offset x, y, z`
   shifts in world axes. Endpoint coordinates such as `foot.end.y` are usable in
   expressions. Ends are section centers, not bounding boxes.
-- `component name args... = shape` defines a single-shape component, e.g.
+- `| follow panel.end` binds the start to a previous part's `start` or `end` and
+  inherits its placed axes, including reflections. Add three lengths for a local
+  displacement, e.g. `| follow panel.end,20mm,0mm,-5mm`. Rotation is relative to
+  those axes; `offset` still uses world axes. Choose only one of `at` (position),
+  `on` (machine face) or `follow` (endpoint and axes).
+- `component name [args...] = shape` defines a component root, e.g.
   `component disk r h = cylinder r, h, h*0.1`, used as `part ring brass = disk 15mm, 3mm`.
   Components cannot nest. `| repeat 3` creates `name_0`, `name_1`, `name_2` with index
   variable `i` starting at 0. `| mirror z` adds a copy with world Z negated, named
   `name_mirror`. Limits: 128 repeats, 512 parts, 1,500,000 vertices.
+
+- Instead of `repeat`, use `| linear count,dx,dy,dz` to step from the first placement
+  along the placement axes (before `rotate`). Or use `| arc count,radius` for a full
+  circle in the rotated XY plane around the target. Each copy points +Y outward.
+  Angles start at +Y and increase toward +X. `| arc 21,26mm,-130deg,130deg` includes
+  both ends (at least two copies). Both forms keep `i`, naming, limits and mirroring.
+
+In [radio](examples/radio.bone), edit `width` from `304mm` to `368mm` to spread
+the 19 slots without widening a cut. Both knobs and the dial move with the right
+edge. Separately, change `tilt` to `4deg` to tip the panel and its controls without
+turning the case. The panel's local +Y points out, +Z down.
+
+### Multi-part components
+
+```text
+component wheel r = cylinder r,24mm,10mm
+member rim cream = cylinder r-10mm,25mm,3mm | at 0mm,-0.5mm,0mm
+part rear tyre = wheel 42mm | rotate 90deg,0deg,0deg
+part front tyre = wheel 42mm | at 238mm,0mm,0mm | rotate 90deg,0deg,0deg
+```
+
+Declare the paints first. Put `member name paint = shape` lines directly after the
+component. The root takes the caller's paint. A member uses its own paint and the
+component's arguments. `at x,y,z` places its start relative to the root start;
+`rotate x,y,z` rotates in root axes. Both default to zero. Members have unique
+local names and use built-in shapes only. Apply arrays, reflections and other
+placements to the invocation. Every emitted node counts toward the part limit.
+
+`select` lists `one:front` and `one:front.rim` under `group:front`. The child's
+`parent` identifies its root. `source` points to the call for instance edits;
+`member_source` identifies the member body. `bindings` lists both rim names under
+`paint:cream`. A root move carries its members; a member move targets only that
+member. Locking `one:front.rim` also blocks any change that would move it indirectly.
+In [scooter](examples/scooter.bone), change `wheelbase` from `238mm` to `286mm`:
+the front wheel and fender move together while the rear axle stays put.
 
 ### Organic surfaces
 
@@ -242,7 +286,8 @@ part shoe alloy = machine stock base 136mm,12mm,84mm; cut recess 34mm,8mm,9mm,30
 part boss copper = cylinder 11mm,10mm,1mm | on shoe.face.pad
 ```
 
-- `plate w, h, d, corner, bottom, top`: rounded rectangle in plan. Positive bottom/top
+- `plate w, h, d, corner[, bottom[, top]]`: rounded rectangle in plan. Bottom defaults
+  to `0mm`; top defaults to bottom. Positive bottom/top
   sizes are round radii, negative sizes are 45-degree chamfers, zero is sharp. Absolute
   values must be below the corner radius and sum within the height.
 - `shell w, h, d, corner, wall, base, lip`: open-top vessel. Corner radius must exceed
@@ -259,7 +304,10 @@ part boss copper = cylinder 11mm,10mm,1mm | on shoe.face.pad
   Operations run in written order in the part's local axes; the result rotates as a
   whole. `start` and `end` refer to the first block. At most 24 blocks including the
   first, 32,768 cells, and 32,768 quads. Solids touching only along an edge or a point
-  are rejected.
+  are rejected. For a row of axis-aligned cuts, append `linear count,dx,dy,dz` to
+  the cut, e.g. `; cut slot -99mm,-1mm,0mm,5mm,5mm,94mm linear 19,11mm,0mm,0mm`.
+  The first cut is at the written position. Each copy steps in stock axes and counts
+  toward the block limit. Use `slot_0` through `slot_18` as region names.
 - Only `machine` parts have named faces. `face alias region direction` records the center
   and direction of the single rectangle face remaining after the operations.
   `on shoe.face.pad` moves the part origin to that face center and aligns local +Y with
@@ -273,7 +321,7 @@ part boss copper = cylinder 11mm,10mm,1mm | on shoe.face.pad
   name, not the array position. A name with no remaining face is an error.
 - Boolean operations cover only axis-aligned rectangular blocks in local axes. There is
   no cutting between arbitrary meshes, no general contact or self-intersection solving,
-  no free-form section drawing, no subdivision, and no B-rep output. Material mapping
+  no arbitrary planar extrusion and no B-rep output. Material mapping
   follows surface type; physical texture scale is not preserved on every surface.
 
 Espresso edits: in `examples/espresso.bone`, change `width` from `286mm` to `334mm` and
@@ -286,6 +334,21 @@ part medallion ink = cylinder 7mm,1mm,0.3mm | at heel.end | rotate 90deg,angle+7
 ```
 
 ### Curved surfaces and connections
+
+`revolve radius:y, ...` turns a section around Y. Use 2–64 length pairs with
+positive radii. The last Y must exceed the first; intermediate heights can
+rise, level off or fall. Both ends close to the axis. The section, including
+these caps, cannot cross or double back on itself. `start` and `end` are the
+two cap centers. A hollow cup, for example:
+
+```text
+part cup clay = revolve 30mm:0mm, 40mm:80mm, 36mm:80mm, 26mm:5mm
+```
+
+For an open vessel, trace the outside up, cross the lip, then return down the
+inner wall. In [vase](examples/vase.bone) the second cap is the floor at 12 mm,
+not the lip at 228 mm. Change `belly` from `76mm` to `92mm` to widen the body
+without moving the foot or changing the mouth.
 
 - `contour name = width, depth, exponent, height, sink` defines a closed 256-point
   superellipse in XZ. Exponent 1-32. Y is `height - sink * cos(4t)`.

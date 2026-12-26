@@ -45,7 +45,7 @@ part seam ink = plate width-12mm,3mm,170mm,corner,0mm,0mm | at boiler.end
 part splash satin = plate width-2*corner-10mm,rise-61mm,3mm,1.4mm,-0.8mm,0.6mm | at 0mm,56mm,21.5mm
 part hood lacquer = plate width,96mm,296mm,corner,6mm,crown | at 0mm,rise,-14mm
 part warmer steel = shell width-2*crown-9mm,11mm,249mm,19mm,3mm,3mm,1.5mm | at hood.end
-part slat satin = plate width-2*crown-40mm,1.8mm,6mm,2mm,0mm,0.8mm | at 0mm,warmer.start.y+3mm,-100mm+i*20mm | repeat 11
+part slat satin = plate width-2*crown-40mm,1.8mm,6mm,2mm,0mm,0.8mm | at 0mm,warmer.start.y+3mm,-100mm | linear 11,0mm,0mm,20mm
 part stanchion steel = cylinder 3.2mm,17mm,0.6mm | at cheek-crown-17mm,warmer.start.y+3mm,-116mm+204mm*i | repeat 2 | mirror x
 anchor railNear = cheek-crown-17mm,stanchion_1.end.y,88mm
 anchor railFar = railNear.x,railNear.y,-116mm
@@ -55,7 +55,7 @@ part rearCap steel = sphere 3.2mm | at railFar | offset 0mm,-3.2mm,0mm | mirror 
 
 # A real well and a detachable perforated grate. The metal bridges the rim.
 part basin ink = shell width-22mm,20mm,122mm,17mm,4mm,3mm,1mm | at 0mm,base.end.y,89mm
-part grate steel = machine stock deck width-42mm,3mm,119mm; cut a -99mm,-1mm,0mm,5mm,5mm,94mm; cut b -88mm,-1mm,0mm,5mm,5mm,94mm; cut c -77mm,-1mm,0mm,5mm,5mm,94mm; cut d -66mm,-1mm,0mm,5mm,5mm,94mm; cut e -55mm,-1mm,0mm,5mm,5mm,94mm; cut f -44mm,-1mm,0mm,5mm,5mm,94mm; cut g -33mm,-1mm,0mm,5mm,5mm,94mm; cut h -22mm,-1mm,0mm,5mm,5mm,94mm; cut j -11mm,-1mm,0mm,5mm,5mm,94mm; cut k 0mm,-1mm,0mm,5mm,5mm,94mm; cut l 11mm,-1mm,0mm,5mm,5mm,94mm; cut m 22mm,-1mm,0mm,5mm,5mm,94mm; cut n 33mm,-1mm,0mm,5mm,5mm,94mm; cut o 44mm,-1mm,0mm,5mm,5mm,94mm; cut p 55mm,-1mm,0mm,5mm,5mm,94mm; cut q 66mm,-1mm,0mm,5mm,5mm,94mm; cut r 77mm,-1mm,0mm,5mm,5mm,94mm; cut s 88mm,-1mm,0mm,5mm,5mm,94mm; cut t 99mm,-1mm,0mm,5mm,5mm,94mm | at basin.end
+part grate steel = machine stock deck width-42mm,3mm,119mm; cut slot -99mm,-1mm,0mm,5mm,5mm,94mm linear 19,11mm,0mm,0mm | at basin.end
 part trim brass = plate width-2*corner,3mm,1.6mm,0.7mm,0.3mm,0.3mm | at 0mm,22mm,160.8mm
 
 # Recessed service indicator on the right cheek. Local front rotates to +X.
@@ -69,8 +69,8 @@ part bezel brass = disk dial+3mm,6mm | at centre | rotate 90deg,0deg,0deg
 part gasket ink = disk dial+0.5mm,2mm | at bezel.end | rotate 90deg,0deg,0deg
 part dialFace porcelain = disk dial-1mm,1.4mm | at gasket.end | rotate 90deg,0deg,0deg
 param track = dial-5mm
-part tick ink = box 0.78mm,3.4mm,0.4mm,0mm | at dialFace.end | offset (track-1.7mm)*sin(-130deg+i*13deg),(track-1.7mm)*cos(-130deg+i*13deg),0.2mm | rotate 0deg,0deg,130deg-i*13deg | repeat 21
-part marker amber = box 1.6mm,2.5mm,0.4mm,0mm | at dialFace.end | offset (track-4.6mm)*sin(-130deg+i*65deg),(track-4.6mm)*cos(-130deg+i*65deg),0.2mm | rotate 0deg,0deg,130deg-i*65deg | repeat 5
+part tick ink = box 0.78mm,3.4mm,0.4mm,0mm | at dialFace.end | offset 0mm,0mm,0.2mm | arc 21,(track-1.7mm),-130deg,130deg
+part marker amber = box 1.6mm,2.5mm,0.4mm,0mm | at dialFace.end | offset 0mm,0mm,0.2mm | arc 5,(track-4.6mm),-130deg,130deg
 part pointer ink = box 1.4mm,track-6mm,0.8mm,0.25mm | at dialFace.end | rotate 0deg,0deg,-38deg | offset 0mm,0mm,0.4mm
 part pin brass = disk 3mm,2mm | at dialFace.end | rotate 90deg,0deg,0deg
 param buttons = -cheek+52mm
