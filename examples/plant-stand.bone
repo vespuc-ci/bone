@@ -1,0 +1,12 @@
+model Terrace
+param level = 490mm
+range level = 430mm,680mm
+param lower = 225mm
+range lower = 145mm,310mm
+paint pine = 0.4,0.21,0.09,0,0.42
+paint fern = 0.038,0.14,0.085,0.13,0.33
+part foot fern = cylinder 185mm,22mm,3mm
+part post fern = cylinder 22mm,level-22mm,1mm | at 0mm,22mm,0mm
+part ledge pine = cylinder 125mm,18mm,3mm | at 145mm,lower,0mm
+part brace fern = box 172mm,20mm,28mm,1mm | at 86mm,lower-20mm,0mm
+part platform pine = cylinder 138mm,18mm,3mm | at 0mm,level,0mm
