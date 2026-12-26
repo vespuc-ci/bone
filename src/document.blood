@@ -328,19 +328,23 @@ priv struct Field {
 
 // Only a single, optionally signed number is a replacement target. Reuse the
 // expression scanner so decimal exponents and unit suffixes stay one token.
-priv fn literal(text: str, line: u64) -> bool fails { Invalid } {
+priv fn literal(text: str, line: u64) -> Option<Qty> fails { Invalid } {
+    if text.len() > EXPR_MAX_LEN || text.contains("\n") || text.contains("\r") { return .None }
     let p = ExprCursor { text:text.clone(), line, pos:0 }
-    if expr_peek(p) == 43 || expr_peek(p) == 45 {
+    let negative = expr_peek(p) == 45
+    if expr_peek(p) == 43 || negative {
         p.pos += 1
         expr_skip_ws(mut p)
     }
-    if !expr_is_digit(expr_peek(p)) && expr_peek(p) != 46 { return false }
-    let _ = expr_number(mut p)?
-    p.pos == text.len()
+    if !expr_is_digit(expr_peek(p)) && expr_peek(p) != 46 { return .None }
+    let q = expr_number(mut p)?
+    if p.pos != text.len() { return .None }
+    if negative { q.value = -q.value }
+    .Some(q)
 }
 
 priv fn field(name: str, scope: str, text: str, q: Qty, line: u64, end: u64) -> Field fails { Invalid } {
-    let computed = !literal(text,line)?
+    let computed = literal(text,line)?.is_none()
     let unit = if q.kind == 1 { "mm" } else if q.kind == 2 { "deg" } else { "" }
     let styled = scope == "A" || scope == "C"
     Field {
@@ -350,6 +354,37 @@ priv fn field(name: str, scope: str, text: str, q: Qty, line: u64, end: u64) -> 
         kind:expr_kind_label(q.kind), unit:move unit, value:q.value,
         expression:text.clone(), computed, editable:scope != "anchor" && !computed
     }
+}
+
+priv struct Edit { definition_id: str, value: str }
+
+// Re-resolve the active definition from the same snapshot used for the edit.
+// Never accept a caller-supplied offset or replace by matching text globally.
+priv fn edited_source(source: str, style: str, edit: Edit) -> str fails { Invalid } {
+    let doc = document(source,style,true)?
+    let id = edit.definition_id
+    let value = edit.value
+    for f in doc.fields {
+        if f.definition_id != id { continue }
+        let span = f.source
+        if !f.editable || source[span.start_byte..span.end_byte] != f.expression {
+            fail Invalid { code:"E_READ_ONLY", message:"$id is not an editable literal" }
+        }
+        let .Some(q) = literal(value,span.line)? else {
+            fail Invalid { code:"E_VALUE", message:"expected a single numeric literal for $id" }
+        }
+        if expr_kind_label(q.kind) != f.kind {
+            fail Invalid { code:"E_UNIT", message:"expected ${f.kind} for $id" }
+        }
+        if source.len()-f.expression.len()+value.len() > DOCUMENT_LIMIT {
+            fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" }
+        }
+        let next = source[0..span.start_byte].clone()
+        next.push(value)
+        next.push(source[span.end_byte..source.len()])
+        return move next
+    }
+    fail Invalid { code:"E_FIELD", message:"no active definition '$id' for style $style" }
 }
 
 priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { Invalid } {

@@ -66,16 +66,33 @@ Help and version are plain text. On success, `check` and `export` return 0 and p
 ./out/csbone inspect examples/armchair.bone C
 ```
 
-`inspect MODEL A|C` validates the whole document like `check`. On success it prints one JSON line with `schema_version: 1`, `style` and `fields` in declaration order. There is one entry per effective `param` and one per explicit `anchor` coordinate. Generated part endpoints and inline geometry arguments are not fields.
+`inspect MODEL A|C` validates the whole document like `check`. On success it prints one JSON line with `schema_version: 1`, `style`, `revision` and `fields` in declaration order. There is one entry per effective `param` and one per explicit `anchor` coordinate. Generated part endpoints and inline geometry arguments are not fields.
 
 - `name` identifies the logical field. `definition_id` identifies the active definition within the document, independent of line numbers. For example, `rod` resolves to `param:rod` (5 mm, `style_override: null`) in C and `style:A:rod` (7 mm, `style_override: "A"`) in A.
 - `source.line` is one-based. `[source.start_byte, source.end_byte)` is the zero-based UTF-8 byte span of `expression` in the original file, excluding surrounding whitespace. Match spans to the exact input revision; inspect again after changes.
 - `value` and the inclusive `bounds.min` / `bounds.max` use the same normalized `unit`: `mm` for `kind: "length"`, `deg` for `angle`, `""` for `scalar`. `bounds` is the intersection of evaluated `range` declarations, or `null` if none apply. Changing `arm` or `allowance` changes the armchair's `width` bounds.
 - `editable` identifies a literal parameter or style override, not a guarantee that a new value will validate. Expressions and all anchor coordinates are read-only. For example, `anchor:elbow.y` reports `root.y + rise`, `computed: true` and a value of 285 mm. `inspect` never edits the source.
 
+### Edit one parameter into a new document
+
+`edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone` uses the `revision` and active `definition_id` from `inspect`. For example, with `jq` and fresh output paths:
+
+```sh
+rev=$(./out/csbone inspect examples/lamp.bone C | jq -er .revision)
+./out/csbone edit examples/lamp.bone C "$rev" param:rise 300mm out/raised.bone
+./out/csbone inspect out/raised.bone C
+
+rev=$(./out/csbone inspect examples/lamp.bone A | jq -er .revision)
+./out/csbone edit examples/lamp.bone A "$rev" style:A:rod 9mm out/thicker-a.bone
+```
+
+The revision covers the exact source bytes (`blake3:` plus lowercase hex), including comments and line endings. Bone resolves the target against that snapshot and style. A base parameter can affect both styles; an override targets just its own declaration. Supply one numeric literal of the same kind (`30cm` also works for `rise`), not an expression. Only the literal's byte span changes.
+
+Bone validates the full candidate in the requested style before publishing it to a new path. Success returns `schema_version`, `style`, `definition_id`, `source_revision`, the output `revision` and `bytes_written`. Inspect the new file before the next edit. A stale revision (`E_REVISION`), inactive definition (`E_FIELD`), read-only field (`E_READ_ONLY`), invalid value or failed document check returns 2. Existing destinations, including the input, return 1 (`E_EXISTS`). Neither operation overwrites a file.
+
 ## Limits
 
-Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. `export` refuses to overwrite its target and writes through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
+Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. Both `edit` and `export` refuse to overwrite existing files. They publish through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
 
 ## License
 
@@ -85,7 +102,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Document syntax
 
-`0.6.0-dev.4b` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
+`0.6.0-dev.4c` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
 
 ```text
 model Stand

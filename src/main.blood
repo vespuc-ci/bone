@@ -1,6 +1,7 @@
 namespace bone
 
-priv const VERSION: str = "0.6.0-dev.4b"
+priv const VERSION: str = "0.6.0-dev.4c"
+priv const DOCUMENT_LIMIT: u64 = 65536
 
 @derive(std.Json)
 priv struct Invalid { code: str, message: str }
@@ -9,11 +10,21 @@ priv struct Invalid { code: str, message: str }
 priv struct AssemblyReport { style: str, parts: Vec<str>, triangles: u64, bytes_written: u64 }
 
 @derive(std.Json)
-priv struct Inspection { schema_version: u64, style: str, fields: Vec<Field> }
+priv struct Inspection { schema_version: u64, style: str, revision: str, fields: Vec<Field> }
 
-priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv fn revision(source: str) -> str {
+    "blake3:${std.enc.hex_32(std.hash.blake3(source))}"
+}
 
-priv fn save(path: str, data: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+@derive(std.Json)
+priv struct EditReport {
+    schema_version: u64, style: str, definition_id: str,
+    source_revision: str, revision: str, bytes_written: u64
+}
+
+priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+
+priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
     let file = std.sys.AtomicFile.create(path, 0o644)?
     let (temp, fd) = std.sys.AtomicFile.into_parts(move file)
@@ -26,7 +37,7 @@ priv fn save(path: str, data: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio
     }
     {
         errdefer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, data.view_of())?
+        std.sys.Fs.write_all(fd, data)?
     }
     std.sys.Fs.close(move fd)?
     std.sys.Fs.link_os(temp, std.path.OsPath.from_str(path))?
@@ -37,16 +48,36 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     if args.is_empty() || (args.len() == 1 && args[0] == "--help") { std.sys.Stdio.write_out(USAGE)?; return }
     let write = args[0] == "export"
     let inspect = args[0] == "inspect"
-    if !(write && args.len() == 4) && !((inspect || args[0] == "check") && args.len() == 3) {
+    let edit = args[0] == "edit"
+    let arity: u64 = match args[0] {
+        "check" | "inspect" => 3, "export" => 4, "edit" => 7, _ => 0,
+    }
+    if args.len() != arity {
         fail Invalid { code: "E_USAGE", message: USAGE }
     }
-    let source = std.sys.Fs.read_regular_bounded(args[1], 65536)?
+    let source = std.sys.Fs.read_regular_bounded(args[1], DOCUMENT_LIMIT)?
     let text = source.to_str()?
+    if edit {
+        if revision(text) != args[3] {
+            fail Invalid { code:"E_REVISION", message:"source changed; inspect it again" }
+        }
+        let request = Edit { definition_id:args[4].clone(), value:args[5].clone() }
+        let next = edited_source(text,args[2],request)?
+        // Validate the entire candidate after releasing the original meshes.
+        let _ = document(next,args[2],false)?
+        save(args[6],next)?
+        let report = EditReport {
+            schema_version:1, style:args[2].clone(), definition_id:move request.definition_id,
+            source_revision:args[3].clone(), revision:revision(next), bytes_written:next.len()
+        }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     let d = document(text,args[2],inspect) catch {
         Invalid { code,message } => fail Invalid { code,message:"${args[1]}: $message" },
     }
     if inspect {
-        let report = Inspection { schema_version:1, style:args[2].clone(), fields:move d.fields }
+        let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }
