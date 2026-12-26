@@ -1,13 +1,17 @@
 namespace bone
 
 priv fn industrial(kind: str, fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
-    let n: u64 = if kind == "plate" { 6 } else { 7 }
-    if fields.len() != n { fail problem(line,"$kind expects $n arguments") }
+    let n = fields.len()
+    if kind == "plate" {
+        if n < 4 || n > 6 { fail problem(line,"plate width,height,depth,corner[,bottom[,top]]") }
+    } else if n != 7 { fail problem(line,"$kind expects 7 arguments") }
     let dims: Vec<f64> = []
     for i in 0..n {
         let unit_kind: u64 = if kind != "form" || i < 4 { 1 } else if i == 4 { 0 } else { 2 }
         dims.push(quantity(fields[i],vars,unit_kind,line)?)
     }
+    if n == 4 { dims.push(0.0) }
+    if dims.len() == 5 { dims.push(dims[4]) }
     if kind == "form" { return formed(dims[0],dims[1],dims[2],dims[3],dims[4],dims[5],dims[6],mat)? }
     let mesh = if kind == "shell" {
         shell_mesh(dims[0],dims[1],dims[2],dims[3],dims[4],dims[5],dims[6],mat)?
@@ -15,10 +19,17 @@ priv fn industrial(kind: str, fields: Vec<str>, vars: Vec<Binding>, mat: u64, li
     Shape { mesh:move mesh,start:xyz(0.0,0.0,0.0),end:mul(UP,dims[1]) }
 }
 
+priv fn linear_steps(arg: str, vars: Vec<Binding>, line: u64) -> (u64,Point) fails { Invalid } {
+    let comma = arg.find(",") ?? arg.len()
+    if comma == arg.len() { fail problem(line,"linear expects count,dx,dy,dz") }
+    let n = quantity(arg[0..comma],vars,0,line)?
+    if n < 1.0 || n > 128.0 || n != std.f64.round(n) { fail problem(line,"linear expects an integer in 1..128") }
+    (n.to_u64(),triple(arg[comma+1..arg.len()],vars,1,line)?)
+}
+
 // The stock defines the placement frame even when a later tool trims an end.
 priv fn machined(args: str, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
     let steps = args.split(";")
-    if steps.len() > 24 { fail problem(line,"machine: at most 24 blocks including stock") }
     let blocks: Vec<Block> = []
     let names: Vec<str> = []
     for i in 0..steps.len() {
@@ -28,9 +39,26 @@ priv fn machined(args: str, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fa
             fail problem(line,"machine: start with stock, then use union, cut or intersect")
         }
         identifier(name,line)?
-        if names.contains(name) { fail problem(line,"duplicate machining region '$name'") }
-        let args_mm = values.split(",")
         let n: u64 = if i == 0 { 3 } else { 6 }
+        let args_mm = values.split(",")
+        // Both depth and count can use a parameter named linear.
+        let marker = " linear "
+        let indexed = args_mm.len() > n && args_mm[n-1].contains(marker)
+        let (count,step) = if indexed {
+            if op != "cut" { fail problem(line,"machine: linear requires cut") }
+            let p = ExprCursor { text:args_mm[n-1].clone(),line,pos:0 }
+            let _ = expr_sum(mut p,vars,0)?
+            // expr_sum skips whitespace up to the keyword. Keep the depth for quantity below.
+            let start = p.pos-1
+            if !p.text[start..p.text.len()].starts_with(marker) { fail problem(line,"machine: expected linear after cut depth") }
+            for k in 0..(n-1) { start += args_mm[k].len()+1 }
+            args_mm = values[0..start].clone().split(",")
+            linear_steps(values[start+marker.len()..values.len()],vars,line)?
+        } else {
+            let single: u64 = 1
+            (single,xyz(0.0,0.0,0.0))
+        }
+        if blocks.len()+count > 24 { fail problem(line,"machine: at most 24 blocks including stock") }
         if args_mm.len() != n { fail problem(line,"$op $name expects $n lengths") }
         let a: Vec<f64> = []
         for f in args_mm { a.push(quantity(f,vars,1,line)?) }
@@ -39,11 +67,16 @@ priv fn machined(args: str, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fa
         let d = a[n-1]
         if w <= 0.0 || h <= 0.0 || d <= 0.0 { fail problem(line,"$name: dimensions must be positive") }
         let p = if i == 0 { xyz(0.0,0.0,0.0) } else { xyz(a[0],a[1],a[2]) }
-        let lo = add(p,xyz(-w*0.5,0.0,-d*0.5))
-        let hi = add(p,xyz(w*0.5,h,d*0.5))
-        if hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z { fail problem(line,"$name: block below coordinate precision") }
-        blocks.push(Block { op:move op,lo,hi })
-        names.push(move name)
+        for j in 0..count {
+            let id = if indexed { "${name}_${j}" } else { name.clone() }
+            if names.contains(id) { fail problem(line,"duplicate machining region '$id'") }
+            let base = add(p,mul(step,j.to_f64()))
+            let lo = add(base,xyz(-w*0.5,0.0,-d*0.5))
+            let hi = add(base,xyz(w*0.5,h,d*0.5))
+            if hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z { fail problem(line,"$id: block below coordinate precision") }
+            blocks.push(Block { op:op.clone(),lo,hi })
+            names.push(move id)
+        }
     }
     let (mesh,owners) = grid_boolean(blocks,mat)?
     for i in 0..names.len() {

@@ -44,45 +44,98 @@ priv fn geo_cap_y(mut m: Mesh, rim: Vec<Point>, up: bool) {
     }
 }
 
-// Surface of revolution about Y from a (y, radius) profile, capped at both
-// ends. Every profile radius must be positive; the cone apex is built
-// separately in geo_cone_mesh.
-priv fn geo_revolve(profile: Vec<(f64, f64)>, mat: u64) -> Mesh {
-    let seg: u64 = 48
-    let rows = profile.len()
-    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
-    // Per-ring (radial, y) normals from the profile tangent, smoothed at joints.
-    let distance = 0.0
-    let span = TAU*profile[rows/2].1/UV_SCALE
-    for j in 0..rows {
-        if j > 0 { distance += length(xyz(profile[j].1-profile[j-1].1, profile[j].0-profile[j-1].0, 0.0)) }
-        let v = distance/UV_SCALE
-        let lo = if j == 0 { 0 } else { j-1 }
-        let hi = if j+1 == rows { rows-1 } else { j+1 }
-        let dr = profile[hi].1-profile[lo].1
-        let dy = profile[hi].0-profile[lo].0
-        let ln = std.f64.sqrt(dr*dr+dy*dy)
-        let nrad = dy/ln
-        let ny = -dr/ln
-        for i in 0..=seg {
-            let a = TAU*i.to_f64()/seg.to_f64()
-            let c = std.f64.cos(a)
-            let s = std.f64.sin(a)
-            let p = xyz(profile[j].1*c, profile[j].0, profile[j].1*s)
-            let n = xyz(nrad*c, ny, nrad*s)
-            geo_vertex(mut mesh, p, n, span*i.to_f64()/seg.to_f64(), v, -1.0, xyz(-s, 0.0, c))
+// In the radius/Y plane, include touches and collinear overlaps.
+priv fn straddles(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let edge = sub(b,a)
+    cross(edge,sub(c,a)).z*cross(edge,sub(d,a)).z <= 0.0
+}
+
+priv fn revolved(fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let n = fields.len()
+    if n < 2 || n > 64 { fail problem(line,"revolve requires 2..64 radius:y pairs") }
+    let path: Vec<Point> = []
+    for field in fields {
+        let pair = field.split(":")
+        if pair.len() != 2 { fail problem(line,"revolve expects radius:y, got '$field'") }
+        let r = quantity(pair[0],vars,1,line)?
+        let y = quantity(pair[1],vars,1,line)?
+        if r <= 0.0 { fail problem(line,"revolve requires positive radii") }
+        if path.is_empty() { path.push(mul(UP,y)) }
+        path.push(xyz(r,y,0.0))
+    }
+    let start = path[0]
+    let end = mul(UP,path[n].y)
+    if end.y <= start.y { fail problem(line,"revolve: last y must be above first y") }
+    path.push(end)
+    // Both cap radii participate. Only the closing axis is clear by construction.
+    for i in 0..=n {
+        let a = path[i]
+        let b = path[i+1]
+        let edge = sub(b,a)
+        if length(edge) == 0.0 { fail problem(line,"revolve: duplicate point at edge $i") }
+        if i > 0 {
+            let prev = sub(a,path[i-1])
+            if cross(prev,edge).z == 0.0 && dot(prev,edge) < 0.0 { fail problem(line,"revolve: overlapping edges at point $i") }
+        }
+        for j in i+2..=n {
+            let c = path[j]
+            let d = path[j+1]
+            if std.num.max(a.x,b.x) < std.num.min(c.x,d.x) || std.num.min(a.x,b.x) > std.num.max(c.x,d.x) { continue }
+            if std.num.max(a.y,b.y) < std.num.min(c.y,d.y) || std.num.min(a.y,b.y) > std.num.max(c.y,d.y) { continue }
+            if straddles(a,b,c,d) && straddles(c,d,a,b) { fail problem(line,"revolve: edges $i and $j intersect") }
         }
     }
-    for j in 1..rows { strip(mut mesh, (j-1)*(seg+1), seg) }
-    let rim0: Vec<Point> = []
-    let rim1: Vec<Point> = []
-    for i in 0..seg {
-        let a = TAU*i.to_f64()/seg.to_f64()
-        let c = std.f64.cos(a)
-        let s = std.f64.sin(a)
-        rim0.push(xyz(profile[0].1*c, profile[0].0, profile[0].1*s))
-        rim1.push(xyz(profile[rows-1].1*c, profile[rows-1].0, profile[rows-1].1*s))
+    Shape { mesh:geo_turn(path.slice(1,n+1),mat,true),start,end }
+}
+
+// Retain the original (y, radius) sampling and normals of cylinders and cones.
+priv fn geo_revolve(rows: Vec<(f64, f64)>, mat: u64) -> Mesh {
+    let profile: Vec<Point> = []
+    for row in rows { profile.push(xyz(row.1,row.0,0.0)) }
+    geo_turn(profile,mat,false)
+}
+
+priv fn geo_turn(profile: Vec<Point>, mat: u64, free: bool) -> Mesh {
+    let seg: u64 = if free { 128 } else { 48 }
+    let rows = profile.len()
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    let distance = 0.0
+    let span = TAU*profile[rows/2].x/UV_SCALE
+    for j in 0..rows {
+        let p = profile[j]
+        if j > 0 { distance += length(sub(p,profile[j-1])) }
+        let lo = if j == 0 { 0 } else { j-1 }
+        let hi = if j+1 == rows { rows-1 } else { j+1 }
+        let dir = sub(profile[hi],profile[lo])
+        let split = false
+        // Bisect unevenly spaced steps. Keep sharp turns (e.g. a flat rim)
+        // as two coincident rings with distinct normals and no strip between.
+        if free && lo < j && j < hi {
+            let before = unit(sub(p,profile[lo]))
+            let after = unit(sub(profile[hi],p))
+            split = dot(before,after) < 0.5
+            dir = if split { before } else { add(before,after) }
+        }
+        let first = mesh.points.len()
+        let copies: u64 = if split { 2 } else { 1 }
+        for k in 0..copies {
+            if k == 1 { dir = sub(profile[hi],p) }
+            let ln = length(dir)
+            let nrad = dir.y/ln
+            let ny = -dir.x/ln
+            for i in 0..=seg {
+                let a = if free && i == seg { 0.0 } else { TAU*i.to_f64()/seg.to_f64() }
+                let c = std.f64.cos(a)
+                let s = std.f64.sin(a)
+                let n = xyz(nrad*c, ny, nrad*s)
+                geo_vertex(mut mesh,xyz(p.x*c,p.y,p.x*s),n,span*i.to_f64()/seg.to_f64(),distance/UV_SCALE,-1.0,xyz(-s,0.0,c))
+            }
+        }
+        if j > 0 { strip(mut mesh,first-(seg+1),seg) }
     }
+    let last = mesh.points.len()-(seg+1)
+    let rim0 = mesh.points.slice(0,seg)
+    let rim1 = mesh.points.slice(last,last+seg)
     geo_cap_y(mut mesh, rim0, false)
     geo_cap_y(mut mesh, rim1, true)
     mesh

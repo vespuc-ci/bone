@@ -4,17 +4,23 @@ namespace bone
 @derive(std.Json)
 priv struct Pick {
     node: u64, instance: str, group: str, source: SourceSpan,
-    repeat_index: Option<u64>, mirror_axis: str, start_mm: Vec<f64>, end_mm: Vec<f64>
+    repeat_index: Option<u64>, mirror_axis: str, start_mm: Vec<f64>, end_mm: Vec<f64>,
+    @std.Json(omit_empty) parent: str = "",
+    @std.Json(omit_empty) member_source: Option<SourceSpan> = .None
 }
 
 @derive(std.Json)
 priv struct Selection { schema_version: u64, style: str, revision: str, parts: Vec<Pick> }
 
-priv fn record_pick(mut doc: Document, id: str, name: str, span: SourceSpan, index: u64, indexed: bool, flip: str) fails { Invalid } {
+priv struct Instance { name: str, source: SourceSpan, index: u64, indexed: bool, flip: str }
+
+priv fn record_pick(mut doc: Document, id: str, pick: Instance, root: str, member_source: Option<SourceSpan>) fails { Invalid } {
+    let span = pick.source
     let a = point_ref("${id}.start",doc.vars,span.line)?
     let b = point_ref("${id}.end",doc.vars,span.line)?
-    doc.picks.push(Pick { node:doc.parts.len()-1,instance:"one:$id",group:"group:$name",source:span,
-        repeat_index:if indexed { .Some(index) } else { .None },mirror_axis:flip.clone(),start_mm:components(a),end_mm:components(b) })
+    doc.picks.push(Pick { node:doc.parts.len()-1,instance:"one:$id",group:"group:${pick.name}",source:span,
+        parent:if root.is_empty() { "" } else { "one:$root" },member_source,
+        repeat_index:if pick.indexed { .Some(pick.index) } else { .None },mirror_axis:pick.flip.clone(),start_mm:components(a),end_mm:components(b) })
 }
 
 priv fn selected(doc: Document, target: str) -> Vec<u64> fails { Invalid } {
@@ -39,7 +45,7 @@ priv fn selection(text: str, style: str, target: Option<str>) -> str fails { Inv
 priv fn same_geometry(before: Document, i: u64, after: Document, j: u64) -> bool {
     let a = before.picks[i]
     let b = after.picks[j]
-    if a.instance != b.instance || a.group != b.group || a.mirror_axis != b.mirror_axis { return false }
+    if a.instance != b.instance || a.group != b.group || a.parent != b.parent || a.mirror_axis != b.mirror_axis { return false }
     for k in 0..3 {
         if a.start_mm[k] != b.start_mm[k] || a.end_mm[k] != b.end_mm[k] { return false }
     }

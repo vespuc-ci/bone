@@ -1,0 +1,40 @@
+model Lido
+param width = 304mm
+range width = 270mm,400mm
+param tilt = 0deg
+range tilt = -4deg,4deg
+param right = width/2-68mm
+param span = width-156mm
+param pitch = (span-24mm)/18
+paint jade = 0.024,0.158,0.144,0.16,0.28
+paint ivory = 0.90,0.76,0.49
+paint ink = 0.013,0.022,0.026
+paint brass = 0.83,0.49,0.19,0.83,0.32
+paint ember = 0.86,0.068,0.018
+
+part foot ink = plate 36mm,12mm,68mm,8mm,2mm | at width/2-49mm,0mm,0mm | mirror x
+part case jade = plate width,95mm,174mm,30mm,12mm,9mm | at 0mm,99mm,-50mm | rotate 90deg,0deg,0deg
+part trim brass = plate width-24mm,3mm,150mm,20mm,1mm | follow case.end
+part panel jade = plate width-29mm,12mm,145mm,18mm,1mm,2mm | at 0mm,99mm,42mm | rotate 90deg-tilt,0deg,0deg
+
+# Panel axes: right, out, down.
+part backing ink = plate span+6mm,2mm,122mm,5mm,0.8mm | follow panel.end,-53mm,0mm,0mm
+part grille ivory = machine stock deck span,5mm,116mm; cut slot -9*pitch,-1mm,0mm,4mm,7mm,96mm linear 19,pitch,0mm,0mm | follow backing.end
+part rivet brass = cylinder 2mm,1mm,0.4mm | follow grille.end,-span/2+6mm,0mm,-53mm | linear 2,span-12mm,0mm,0mm
+part stud brass = cylinder 2mm,1mm,0.4mm | follow grille.end,-span/2+6mm,0mm,53mm | linear 2,span-12mm,0mm,0mm
+
+part bezel brass = cylinder 39mm,6mm,2mm | follow panel.end,right,0mm,-24mm
+part gasket ink = cylinder 36mm,1.4mm,0.5mm | follow bezel.end
+part dial ivory = cylinder 34mm,1mm,0.4mm | follow gasket.end
+part tick ink = box 1mm,4mm,0.6mm,0mm | follow dial.end,0mm,0.3mm,0mm | rotate -90deg,0deg,0deg | arc 21,26mm,-130deg,130deg
+part major ink = box 1.8mm,3mm,0.6mm,0mm | follow dial.end,0mm,0.3mm,0mm | rotate -90deg,0deg,0deg | arc 5,22mm,-130deg,130deg
+part needle ember = box 1.7mm,27mm,1mm,0.3mm | follow dial.end,0mm,1.2mm,0mm | rotate -90deg,-34deg,0deg
+part hub brass = cylinder 4mm,2.4mm,0.8mm | follow dial.end
+part pin ink = cylinder 2mm,0.6mm,0.2mm | follow hub.end
+part badge brass = plate 19mm,1mm,4mm,1.8mm,0.3mm | follow dial.end,0mm,0mm,18mm
+
+component control = cylinder 19mm,3mm,1mm
+member knob ivory = cylinder 16mm,15mm,2.5mm | at 0mm,3mm,0mm
+member cap jade = cylinder 12mm,1.5mm,0.6mm | at 0mm,18mm,0mm
+member index ivory = box 1.5mm,6mm,0.8mm,0.25mm | at 0mm,19.5mm,-5mm | rotate -90deg,0deg,0deg
+part collar brass = control | follow panel.end,right-24mm,0mm,41mm | linear 2,48mm,0mm,0mm
