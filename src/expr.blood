@@ -40,7 +40,7 @@ priv const EXPR_DEG_TO_RAD: f64 = 0.017453292519943295
 priv struct ExprCursor { text: str, line: u64, pos: u64 }
 
 priv fn expr_error(line: u64, detail: str) -> Invalid {
-    Invalid { code: "E_EXPR", message: "line $line: $detail" }
+    Invalid { code: "E_EXPR", message: "line $line: $detail", detail:.Some(Diagnostic { line }) }
 }
 
 priv fn expr_kind_label(kind: u64) -> str {

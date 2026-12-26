@@ -11,12 +11,15 @@ priv struct Document {
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
     faces: Map<str,Basis>, rows: Map<str,ControlRow> = Map.new(),
     current_param: str,
-    inspect: bool, fields: Vec<Field> = [],
+    inspect: bool, fields: Vec<Field> = [], constraints: Vec<Constraint> = [],
     styled: Set<str>, simple: bool, vertices: u64 = 0
 }
 
 priv fn problem(line: u64, detail: str) -> Invalid {
-    Invalid { code: "E_DOCUMENT", message: "line $line: $detail" }
+    Invalid {
+        code:"E_DOCUMENT", message:"line $line: $detail",
+        detail:if line == 0 { .None } else { .Some(Diagnostic { line }) }
+    }
 }
 
 priv fn words(text: str) -> Vec<str> {
@@ -38,12 +41,23 @@ priv fn identifier(name: str, line: u64) fails { Invalid } {
 }
 
 priv fn quantity(text: str, vars: Vec<Binding>, kind: u64, line: u64) -> f64 fails { Invalid } {
-    let q = expression(text,vars,line)?
-    if q.kind != kind {
-        let expected = if kind == 1 { "length (mm, cm or m)" } else if kind == 2 { "angle (deg)" } else { "scalar" }
-        fail problem(line,"expected $expected, got '$text'")
+    let q = expression(text,vars,line) catch {
+        Invalid { code,message,detail } => {
+            let d = detail ?? Diagnostic { line }
+            d.input = text.trim()
+            d.expected_kind = expr_kind_label(kind)
+            fail Invalid { code,message,detail:.Some(move d) }
+        },
     }
-    if std.f64.abs(q.value) > 1000000.0 { fail problem(line,"value out of range: $text") }
+    if q.kind != kind || std.f64.abs(q.value) > 1000000.0 {
+        let expected = if kind == 1 { "length (mm, cm or m)" } else if kind == 2 { "angle (deg)" } else { "scalar" }
+        let err = problem(line,if q.kind != kind { "expected $expected, got '$text'" } else { "value out of range: $text" })
+        err.detail = .Some(Diagnostic {
+            line, input:text.trim(), actual:.Some(q.value), actual_kind:expr_kind_label(q.kind), expected_kind:expr_kind_label(kind),
+            bounds:if q.kind == kind { .Some(Bounds { min:-1000000.0, max:1000000.0 }) } else { .None }
+        })
+        fail move err
+    }
     q.value
 }
 
@@ -75,7 +89,7 @@ priv fn paint_index(paints: Vec<Paint>, name: str, line: u64) -> u64 fails { Inv
     fail problem(line,"unknown paint '$name'")
 }
 
-priv fn define_paint(mut doc: Document, head: Vec<str>, body: str, line: u64) fails { Invalid } {
+priv fn define_paint(mut doc: Document, head: Vec<str>, body: str, line: u64, end: u64) fails { Invalid } {
     let fields = body.split(",")
     let tex = if head.len() == 3 { head[2].clone() } else { "plain" }
     let textures: Vec<str> = ["plain","weave","walnut","weave_dyed","walnut_dyed"]
@@ -83,10 +97,31 @@ priv fn define_paint(mut doc: Document, head: Vec<str>, body: str, line: u64) fa
         fail problem(line,"paint name [plain|weave|walnut|weave_dyed|walnut_dyed] = red, green, blue, metallic, roughness")
     }
     let a: Vec<f64> = []
+    let channels = ["red","green","blue","metallic","roughness"]
+    let start = end-body.len()
     for f in fields {
-        let x = quantity(f,doc.vars,0,line)?
-        if x < 0.0 || x > 1.0 { fail problem(line,"paint factors must be in 0..1") }
+        let x = try {
+            let factor = quantity(f,doc.vars,0,line)?
+            if factor < 0.0 || factor > 1.0 {
+                let err = problem(line,"paint factors must be in 0..1")
+                err.detail = .Some(Diagnostic { line, actual:.Some(factor), actual_kind:"scalar" })
+                fail move err
+            }
+            factor
+        } catch {
+            Invalid { code,message,detail } => {
+                let d = detail ?? Diagnostic { line }
+                let stop = start+f.trim_end().len()
+                d.input = f.trim()
+                d.channel = channels[a.len()].clone()
+                d.source = .Some(SourceSpan { line, start_byte:stop-d.input.len(), end_byte:stop })
+                d.expected_kind = "scalar"
+                d.bounds = .Some(Bounds { min:0.0, max:1.0 })
+                fail Invalid { code,message,detail:.Some(move d) }
+            },
+        }
         a.push(x)
+        start += f.len()+1
     }
     doc.paints.push(Paint { name: head[1].clone(), rgb: xyz(a[0],a[1],a[2]), metal:a[3], rough:a[4], texture:move tex })
 }
@@ -367,14 +402,24 @@ priv fn edited_source(source: str, style: str, edit: Edit) -> str fails { Invali
     for f in doc.fields {
         if f.definition_id != id { continue }
         let span = f.source
-        if !f.editable || source[span.start_byte..span.end_byte] != f.expression {
-            fail Invalid { code:"E_READ_ONLY", message:"$id is not an editable literal" }
+        let d = Diagnostic {
+            line:span.line, definition_id:id.clone(), source:.Some(span),
+            expected_kind:f.kind.clone(), bounds:f.bounds
         }
-        let .Some(q) = literal(value,span.line)? else {
-            fail Invalid { code:"E_VALUE", message:"expected a single numeric literal for $id" }
+        if !f.editable || source[span.start_byte..span.end_byte] != f.expression {
+            fail Invalid { code:"E_READ_ONLY", message:"$id is not an editable literal", detail:.Some(move d) }
+        }
+        if value.len() <= EXPR_MAX_LEN { d.input = value.clone() }
+        let parsed = literal(value,span.line) catch {
+            Invalid { code,message,.. } => fail Invalid { code,message,detail:.Some(move d) },
+        }
+        let .Some(q) = parsed else {
+            fail Invalid { code:"E_VALUE", message:"expected a single numeric literal for $id", detail:.Some(move d) }
         }
         if expr_kind_label(q.kind) != f.kind {
-            fail Invalid { code:"E_UNIT", message:"expected ${f.kind} for $id" }
+            d.actual = .Some(q.value)
+            d.actual_kind = expr_kind_label(q.kind)
+            fail Invalid { code:"E_UNIT", message:"expected ${f.kind} for $id", detail:.Some(move d) }
         }
         if source.len()-f.expression.len()+value.len() > DOCUMENT_LIMIT {
             fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" }
@@ -403,7 +448,14 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         let value = expression(body,doc.vars,line)?
         for v in mut doc.vars {
             if v.name == key {
-                if v.amount.kind != value.kind { fail problem(line,"style changes units of $key") }
+                if v.amount.kind != value.kind {
+                    let err = problem(line,"style changes units of $key")
+                    err.detail = .Some(Diagnostic {
+                        line, input:body.clone(), actual:.Some(value.value),
+                        actual_kind:expr_kind_label(value.kind), expected_kind:expr_kind_label(v.amount.kind)
+                    })
+                    fail move err
+                }
                 if doc.simple == (name == "A") {
                     v.amount = value
                     // A style can only follow its parameter (or its other style).
@@ -429,6 +481,7 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
                     bounds.max = std.num.min(b.max,bounds.max)
                 }
                 f.bounds = .Some(bounds)
+                doc.constraints.push(Constraint { name:name.clone(), body:body.clone(), line })
                 break
             }
         }
@@ -478,7 +531,7 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         if x <= 0.0 || z <= 0.0 { fail problem(line,"profile radii must be positive") }
         doc.profiles.insert(name.clone(),Profile { rx:x,rz:z,line })
     } else if op == "paint" && h.len() <= 3 {
-        define_paint(mut doc,h,body,line)?
+        define_paint(mut doc,h,body,line,end)?
     } else if op == "component" && h.len() >= 3 {
         let args: Vec<str> = []
         for i in 2..h.len() {
@@ -521,9 +574,21 @@ priv fn document(source: str, style: str, inspect: bool) -> Document fails { Inv
         }
         if row.len() > 2048 { fail problem(line,"line too long") }
         declaration(mut doc,row,line,start+raw.len()) catch {
-            Invalid { code,message } => {
-                if message.starts_with("line ") { fail Invalid { code,message } }
-                fail Invalid { code,message:"line $line: $message" }
+            Invalid { code,message,detail } => {
+                // Geometry failures have no line until they reach the declaration.
+                let msg = if message.starts_with("line ") { message.clone() } else { "line $line: $message" }
+                let d = detail ?? Diagnostic { line }
+                if d.definition_id.is_empty() && d.line > 0 && d.line <= line {
+                    // A component's shape expression can originate on an earlier line.
+                    let origin = if d.line == line { row.clone() } else { source.lines()[d.line-1].clone() }
+                    let head = words(origin.split("=")[0])
+                    if head.len() == 3 && head[0] == "style" {
+                        d.definition_id = "style:${head[1]}:${head[2]}"
+                    } else if head.len() >= 2 {
+                        d.definition_id = "${head[0]}:${head[1]}"
+                    }
+                }
+                fail Invalid { code,message:move msg,detail:.Some(move d) }
             },
         }
     }

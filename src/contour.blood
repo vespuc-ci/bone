@@ -12,7 +12,13 @@ priv fn check_range(name: str, body: str, vars: Vec<Binding>, line: u64) -> Boun
     if lo > hi { fail problem(line,"empty range for $name: $lo..$hi") }
     if value.value < lo || value.value > hi {
         let unit = if value.kind == 1 { "mm" } else if value.kind == 2 { "deg" } else { "" }
-        fail Invalid { code:"E_RANGE",message:"line $line: $name = ${value.value}$unit; expected $lo..$hi$unit" }
+        fail Invalid {
+            code:"E_RANGE", message:"line $line: $name = ${value.value}$unit; expected $lo..$hi$unit",
+            detail:.Some(Diagnostic {
+                line, actual:.Some(value.value), actual_kind:expr_kind_label(value.kind),
+                expected_kind:expr_kind_label(value.kind), bounds:.Some(Bounds { min:lo, max:hi })
+            })
+        }
     }
     Bounds { min:lo, max:hi }
 }

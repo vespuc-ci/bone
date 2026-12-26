@@ -1,0 +1,78 @@
+namespace bone
+
+@derive(std.Json)
+priv struct DslRule { topic: str, rule: str }
+
+@derive(std.Json)
+priv struct RulesReport { schema_version: u64, rules: Vec<DslRule> }
+
+// Keep each topic next to its prerequisites. Only the requested branches are emitted.
+priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
+    match topic {
+        "model" => ([], "Start with model Name. One statement per line; define before use. Unique ASCII identifiers [A-Za-z_][A-Za-z_0-9]*; i reserved. Y up. Lengths need mm, cm or m; angles deg; scalars unitless. Include at least one part."),
+        "param" => ([], "param name = expression. Use names, numbers, (), + - * /, sin(angle), cos(angle). Add like kinds; scale by scalars; like kinds divide to a scalar."),
+        "style" => (["param"], "style A name = expression or style C name = expression. Immediately follow that param, once per style; keep its unit kind."),
+        "range" => (["param"], "range name = min, max. Both inclusive bounds must match the value's kind. All ranges must hold."),
+        "anchor" => ([], "anchor name = x, y, z. Three lengths; use name as a point or name.x, name.y, name.z as lengths."),
+        "paint" => ([], "paint name [texture] = red, green, blue, metallic, roughness. Five linear scalars in 0..1. Texture: plain (default), weave, walnut, weave_dyed or walnut_dyed."),
+        "part" => (["paint"], "part name paint = shape args. Prefix each placement with |. Part names may join identifiers with dots. name.start and name.end are transformed section centers. Up to 512 parts."),
+        "component" => (["part"], "component name arg1 arg2 ... = shape args. One or more arguments, one built-in shape, no placements or nesting. Invoke as part id paint = name value1, value2, ..."),
+
+        "box" => (["part"], "box width, height, depth[, bevel]. Positive sizes; bevel defaults by style, 0mm for sharp, otherwise positive and below half the smallest size."),
+        "cylinder" => (["part"], "cylinder radius, height[, bevel]. Positive sizes; bevel defaults by style, 0mm for sharp, otherwise positive and below both radius and half height."),
+        "sphere" => (["part"], "sphere radius. Positive radius; start at bottom, end at top."),
+        "cone" => (["part"], "cone bottomRadius, topRadius, height. Positive bottom radius and height; top radius may be 0mm for a point."),
+        "profile" => ([], "profile name = radiusX[, radiusZ]. Positive lengths; omit radiusZ for a circle."),
+        "loft" => (["part","profile"], "loft profile1:y1, profile2:y2, ... (2..64 named profiles at strictly increasing Y lengths; ends capped)."),
+        "sweep" => (["part","anchor"], "sweep radius, start, [control1, control2,] end. Positive tube radius and named points; straight without controls, cubic Bezier with both."),
+        "beam" => (["part","anchor"], "beam start, end, axis, width, depth, corner[, startScale, endScale[, bow[, roll[, band]]]]. Named endpoints increase along x, y or z. Positive corner below half both sizes; positive scalar scales, named perpendicular bow vector, roll angle, literal band."),
+        "contour" => ([], "contour name = width, depth, exponent, height, sink. Positive XZ sizes; scalar exponent 1..32. Y = height - sink*cos(4*t)."),
+        "meridian" => ([], "meridian name = bottomY; c1; c2; c3; c4; c5; rim; c6; c7; c8; c9; c10; topY. Keep literal rim. Each c is scale, offset, y, share. Nonnegative scalar scale and resulting radius; share 0..1. Top above bottom."),
+        "project" => (["contour","meridian"], "project name = contour, meridian, angle, dx, dy, dz, clearance. Angle 0..360deg, nonzero scalar direction vector, nonnegative clearance length. Exposes name.min and name.max for the nearest sampled section, excluding bulges."),
+        "radial" => (["part","contour","meridian"], "radial contour, meridian, bulge. Join poles through the named contour; scalar bulge 0..1."),
+        "loop" => (["part","contour"], "loop contour, radius, ratio. Closed tube; positive radius, outward shift as a fraction of radius in 0..1."),
+        "row" => ([], "row name = x,y,z; x,y,z; ... (2..64 length triples or named points). Or row name = copy sourceRow; sx,sy,sz; dx,dy,dz (scalar scales then length offsets)."),
+        "skin" => (["part","row"], "skin open, level, row1, row2, ... or replace open with closed. Integer level 0..6; 2..64 equal-size rows. Closed wraps and caps, needs at least 3 points per row. Prefix an interior row with ! for a ridge."),
+        "pleat" => (["part"], "pleat width, height, spread, halfWaves, edge, holeRadius, variation, seed. Integer halfWaves 2..32 and seed 0..1000000; variation 0..1. 0 < spread <= 0.95*width; width-spread > 2.1*holeRadius*halfWaves; edge > holeRadius >= 0mm; height >= 4*edge."),
+        "plate" => (["part"], "plate width, height, depth, corner, bottom, top. Corner below half width and depth. Bottom/top: positive round, negative chamfer, 0mm sharp. Magnitudes each below corner and sum below height."),
+        "shell" => (["part"], "shell width, height, depth, corner, wall, base, lip. Open top. Positive lengths; 2*lip <= wall < corner; base+lip < height. Corner below half width and depth, or half both for a circle."),
+        "form" => (["part"], "form width, arcLength, depth, corner, endScale, bend, twist. Positive lengths; corner below half width and depth, or half both for a circle. Scalar scale 0.1..5, bend +/-180deg toward +X, twist +/-360deg."),
+        "machine" => (["part"], "machine stock region w,h,d. Append ; op region x,y,z,w,h,d for each local block. Apply union, cut or intersect in written order. Positive sizes; xyz is bottom center (stock at origin). Up to 24 blocks; unique region names, each retaining a face. Endpoints refer to stock."),
+
+        "union" => (["machine"], "; union region x,y,z,w,h,d adds a solid block."),
+        "cut" => (["machine"], "; cut region x,y,z,w,h,d subtracts a block."),
+        "intersect" => (["machine"], "; intersect region x,y,z,w,h,d keeps the overlap."),
+        "local" => (["part","anchor"], "Append up to 48 operations to skin or pleat before placements. Center, axis and end are anchor names. Axis is a nonzero vector; end must differ from center. Positive radius, scalar falloff 1..12."),
+        "inflate" | "dent" | "stretch" => (["local"], "; $topic center,axis,radius,strength,falloff. Strength is a length."),
+        "pinch" | "flatten" => (["local"], "; $topic center,axis,radius,strength,falloff. Strength is a scalar in 0..1."),
+        "twist" => (["local"], "; twist center,axis,radius,angle,falloff. Use deg."),
+        "bend" => (["local"], "; bend center,axis,radius,angle,falloff,end. Use deg."),
+        "fold" => (["local"], "; fold center,axis,radius,strength,falloff,end. Strength is a signed length."),
+        "gather" => (["local"], "; gather center,axis,radius,strength,falloff,end,seed. Signed length strength; integer seed 0..1000000."),
+
+        "face" => (["machine"], "| face alias region direction. Machine only. Each alias unique, not start or end. Region must own one surviving rectangle facing local top, bottom, front (+Z), back, left or right. Exposes partName.face.alias."),
+        "on" => (["face"], "| on partName.face.alias binds start by default to a previous face center and aligns local +Y with its outward normal. Rotation is in the face frame. Cannot combine with at."),
+        "at" => (["part","anchor"], "| at point or | at x, y, z (lengths). Bind start by default to a named point, earlier part endpoint or coordinates. Position only; cannot combine with on."),
+        "from" => (["part"], "| from start, | from end or | from high selects the local pivot placed at the target (default origin). High means (0, maxY, 0)."),
+        "rotate" => (["part"], "| rotate x, y, z. Three angles applied in X, Y, Z order about the placement pivot."),
+        "offset" => (["part"], "| offset x, y, z. Translate by three lengths along world axes."),
+        "repeat" => (["part"], "| repeat count. Integer 1..128. Scalar i starts at 0; generated names are name_0, name_1, ..."),
+        "mirror" => (["part"], "| mirror axis. Use x, y or z to add name_mirror with that world coordinate negated."),
+        _ => fail Invalid { code:"E_TOPIC", message:"unknown rules topic '$topic'" },
+    }
+}
+
+priv fn include_rule(mut rules: Vec<DslRule>, topic: str) fails { Invalid } {
+    for r in rules { if r.topic == topic { return } }
+    let (deps,text) = dsl_rule(topic)?
+    for dep in deps { include_rule(mut rules,dep)? }
+    rules.push(DslRule { topic:topic.clone(), rule:move text })
+}
+
+priv fn rules_json(topics: Vec<str>) -> str fails { Invalid } {
+    if topics.is_empty() { fail Invalid { code:"E_USAGE", message:"csbone rules TOPIC..." } }
+    let rules: Vec<DslRule> = []
+    include_rule(mut rules,"model")?
+    for topic in topics { include_rule(mut rules,topic)? }
+    std.json.encode(RulesReport { schema_version:1, rules:move rules })
+}
