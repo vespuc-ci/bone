@@ -1,0 +1,10 @@
+model Cove
+param width = 360mm
+range width = 280mm,560mm
+param inset = width/2-5mm
+paint maple = 0.69,0.45,0.21,0,0.38
+paint rim = 0.17,0.06,0.04,0,0.29
+part floor maple = box width,10mm,240mm,1mm
+part front rim = box width,34mm,10mm,1mm | at 0mm,10mm,115mm
+part back rim = box width,34mm,10mm,1mm | at 0mm,10mm,-115mm
+part wall rim = box 10mm,34mm,220mm,1mm | at inset,10mm,0mm | mirror x
