@@ -95,7 +95,7 @@ jobs:
 
       - name: Run Quick Start and Automation
         run: |
-          test "$(./out/csbone --version)" = "csbone 0.6.0-dev.4a"
+          test "$(./out/csbone --version)" = "csbone 0.6.0-dev.5a"
           ./out/csbone --help > out/help.txt
           grep -Fq 'csbone check' out/help.txt
           ./out/csbone check examples/lamp.bone C >"out/check.json"

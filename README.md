@@ -58,9 +58,79 @@ sed 's/enamel = 1.5,/enamel = 0.026,/' out/bad.bone > out/fixed.bone
 
 Help and version are plain text. On success, `check` and `export` return 0 and print JSON on stdout. Inspect `parts`, `triangles` and `bytes_written`; open `out/fixed.glb` to verify the model. The bad input returns 2, with empty stdout and an `E_DOCUMENT` JSON error on stderr pointing to the paint line. File errors return 1. Restoring `0.026` changes only that factor. The dimension edit above is independent: the upper arm follows the hinge while the foot stays fixed.
 
+### Inspect fields without writing a model
+
+```sh
+./out/csbone inspect examples/lamp.bone C
+./out/csbone inspect examples/lamp.bone A
+./out/csbone inspect examples/armchair.bone C
+```
+
+`inspect MODEL A|C` validates the whole document like `check`. On success it prints one JSON line with `schema_version: 1`, `style`, `revision` and `fields` in declaration order. There is one entry per effective `param` and one per explicit `anchor` coordinate. Generated part endpoints and inline geometry arguments are not fields.
+
+- `name` identifies the logical field. `definition_id` identifies the active definition within the document, independent of line numbers. For example, `rod` resolves to `param:rod` (5 mm, `style_override: null`) in C and `style:A:rod` (7 mm, `style_override: "A"`) in A.
+- `source.line` is one-based. `[source.start_byte, source.end_byte)` is the zero-based UTF-8 byte span of `expression` in the original file, excluding surrounding whitespace. Match spans to the exact input revision; inspect again after changes.
+- `value` and the inclusive `bounds.min` / `bounds.max` use the same normalized `unit`: `mm` for `kind: "length"`, `deg` for `angle`, `""` for `scalar`. `bounds` is the intersection of evaluated `range` declarations, or `null` if none apply. Changing `arm` or `allowance` changes the armchair's `width` bounds.
+- `editable` identifies a literal parameter or style override, not a guarantee that a new value will validate. Expressions and all anchor coordinates are read-only. For example, `anchor:elbow.y` reports `root.y + rise`, `computed: true` and a value of 285 mm. `inspect` never edits the source.
+
+### Edit one parameter into a new document
+
+`edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone` uses the `revision` and active `definition_id` from `inspect`. For example, with `jq` and fresh output paths:
+
+```sh
+rev=$(./out/csbone inspect examples/lamp.bone C | jq -er .revision)
+./out/csbone edit examples/lamp.bone C "$rev" param:rise 300mm out/raised.bone
+./out/csbone inspect out/raised.bone C
+
+rev=$(./out/csbone inspect examples/lamp.bone A | jq -er .revision)
+./out/csbone edit examples/lamp.bone A "$rev" style:A:rod 9mm out/thicker-a.bone
+```
+
+The revision covers the exact source bytes (`blake3:` plus lowercase hex), including comments and line endings. Bone resolves the target against that snapshot and style. A base parameter can affect both styles; an override targets just its own declaration. Supply one numeric literal of the same kind (`30cm` also works for `rise`), not an expression. Only the literal's byte span changes.
+
+Bone validates the full candidate in the requested style before publishing it to a new path. Success returns `schema_version`, `style`, `definition_id`, `source_revision`, the output `revision` and `bytes_written`. Inspect the new file before the next edit. A stale revision (`E_REVISION`), inactive definition (`E_FIELD`), read-only field (`E_READ_ONLY`), invalid value or failed document check returns 2. Existing destinations, including the input, return 1 (`E_EXISTS`). Neither operation overwrites a file.
+
+### Compact context for a client
+
+```sh
+./out/csbone rules on cylinder rotate
+./out/csbone context examples/lamp.bone C param:rise anchor:elbow.y
+./out/csbone context examples/armchair.bone A param:width param:arm
+```
+
+`rules TOPIC...` returns selected syntax and prerequisites once, in dependency order. Use lowercase declaration, shape or operation names from the syntax reference. For example, `on` includes `machine` and `face`; `skin dent` includes the shared `local` operation rules. Unknown topics fail with `E_TOPIC`. The command does not read a model.
+
+`context MODEL A|C DEFINITION_ID...` validates the model and returns its style, revision and only the requested field records, without paths, comments or expression text. Pass 1–16 distinct active IDs from `inspect` in the desired order. Unknown, inactive or repeated IDs fail with `E_FIELD`. JSON over 16,384 bytes fails with `E_CONTEXT_LIMIT` instead of returning a truncated graph.
+
+- `inputs` lists direct references to active parameters and explicit anchor coordinates. `downstream` lists transitive dependents among these fields. `uses_base` marks an override reading its own hidden base, not a cycle. Hidden expressions, part endpoints, projections and mesh effects are outside this graph.
+- `bound_inputs` and `constrains` list direct range references in each direction when present. A limit change does not by itself change a value.
+- Treat dependencies as context, not additional edit targets. Use the same `edit` command for a manual or suggested literal. The client must bind the revision and style, authorize the requested ID and choose a fresh path. Neither command calls a model or runs a queue.
+
+### Discover material bindings
+
+```sh
+./out/csbone bindings examples/armchair.bone C
+./out/csbone bindings examples/armchair.bone C paint:upholstery
+```
+
+`bindings MODEL A|C [paint:NAME]` is read-only. JSON `schema_version: 1` lists only paints used by a primitive. Persist `slots[].id` within the document lineage, not array positions, texture names or material indices. The optional selector matches one ID exactly. A missing, renamed or unused paint returns `E_SLOT` (exit 2, empty stdout); never substitute another slot. A part referencing an undeclared paint fails document validation.
+
+- Run discovery and export on the same immutable input. Store `revision` (as in `inspect`) and `style` alongside the export; the GLB carries neither. Compare `style` with the export report and `generator` with GLB `asset.generator`. Rediscover after edits. Check `slots[].material` against the GLB material name (`paint`) and each `uses[]` entry against the node and mesh names (`part`), node → mesh and primitive → material references. All GLB indices are zero-based. Reject stale or mismatched links.
+- `paint:upholstery` targets `seat.cushion` and `back.cushion`, not `paint:welt` or `paint:wood`. Paints can share images: do not overwrite a shared image to change one slot. Neither `boneRegions` nor `boneQuadOwners` creates paint slots.
+- `texcoord` identifies the exported UV set. `u_direction` and `v_direction` describe the glTF shading frame per vertex, including mirrored handedness. For geometric derivatives use indexed `POSITION` and `TEXCOORD_0`, not a single world direction for an entire curved part.
+- `uses[].charts` partitions the primitive's index stream. `first_index` and `index_count` count index elements, not bytes or triangles. Charts describe scale, **not** separate material assignments.
+
+| `scale` | Meaning of `u_mm_per_uv` and `v_mm_per_uv` |
+| --- | --- |
+| `exact` | Planar faces of a zero-bevel box, up to float32 rounding. Walnut uses 480 and 96 mm/UV respectively. |
+| `approximate` | Radial `upper_crown` and `lower_crown`: distances projected on `projection_u` and `projection_v` (placed unit vectors). Surface paths can be longer. |
+| `unknown` | Both values are `null`. Includes rolled edges, piping and beams. No implied fallback. |
+
+For each supported axis, multiply UV by `mm_per_uv / repeat_mm`. The armchair seat crown uses 32 mm/UV on both axes: a 40 mm repeat needs a factor of 0.8 even after `edit` changes `param:width` from `820mm` to `960mm`. More repeats fit across the wider crown. This is a projected repeat, not a guarantee of uniform distances over folds or an entire primitive. Studio handles texture assignment, channel mapping, color changes and packaging.
+
 ## Limits
 
-Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. `export` refuses to overwrite its target and writes through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
+Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. Both `edit` and `export` refuse to overwrite existing files. They publish through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
 
 ## License
 
@@ -70,7 +140,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Document syntax
 
-`0.6.0-dev.4a` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
+`0.6.0-dev.4e` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
 
 ```text
 model Stand
@@ -274,9 +344,9 @@ goes to a temporary file in the target directory first, then claims the target n
 a hard link, so the target directory must support hard links. An existing target is never
 overwritten (`E_EXISTS`).
 
-Success JSON fields: `style`, `parts`, `triangles`, `bytes_written`. Error codes:
-`E_IO`, `E_EXISTS` (exit 1); `E_USAGE`, `E_STYLE`, `E_DOCUMENT`, `E_EXPR`, `E_GEOMETRY`,
-`E_UTF8` (exit 2).
+`check` and `export` report `style`, `parts`, `triangles` and `bytes_written`. All commands keep `code` and `message` on failure. Use the code, not the human-readable message, for control flow. A message can include a local path. File errors (`E_IO`, `E_EXISTS`) and stale revisions (`E_REVISION`) need local handling, not a model retry.
+
+Document and edit errors can also carry `detail`. Only available fields are included. `line` is one-based; `source` uses the byte offsets described under `inspect`. For example, an out-of-range paint factor returns `E_DOCUMENT` with `definition_id: "paint:enamel"`, a `channel` such as `"metallic"`, the original `input`, evaluated `actual`, `actual_kind`, `expected_kind` and `bounds`. Numeric values use mm, degrees or unitless scalars. `E_RANGE` points at the range declaration, not necessarily the parameter line. A diagnostic ID locates the problem; it does not grant edit permission. During `edit`, a rejected replacement points to the original field; validation errors in the new document refer to the candidate.
 
 ## Scope
 

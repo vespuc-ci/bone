@@ -1,0 +1,60 @@
+namespace bone
+
+// Ranges address the exported primitive's index stream, not vertex IDs.
+// A chart describes a metric, never an independently assignable material.
+@derive(std.Json)
+priv struct UvChart {
+    surface: str, first_index: u64, index_count: u64, scale: str,
+    u_mm_per_uv: Option<f64> = .None, v_mm_per_uv: Option<f64> = .None,
+    @std.Json(omit_empty) projection_u: Vec<f64> = [],
+    @std.Json(omit_empty) projection_v: Vec<f64> = []
+}
+
+priv fn unknown_chart(first: u64, end: u64) -> UvChart {
+    UvChart { surface:"other", first_index:first, index_count:end-first, scale:"unknown" }
+}
+
+priv fn components(p: Point) -> Vec<f64> { [p.x,p.y,p.z] }
+
+@derive(std.Json)
+priv struct PrimitiveUse {
+    part: str, node: u64, mesh: u64, primitive: u64, charts: Vec<UvChart>
+}
+
+@derive(std.Json)
+priv struct MaterialSlot {
+    id: str, paint: str, material: u64, uses: Vec<PrimitiveUse>
+}
+
+@derive(std.Json)
+priv struct BindingReport {
+    schema_version: u64, generator: str, revision: str, style: str,
+    texcoord: str, u_direction: str, v_direction: str, slots: Vec<MaterialSlot>
+}
+
+// painted_glb emits one root node, one mesh and one primitive per part,
+// in document order. painted_surfaces retains even unused paints.
+priv fn bindings_json(doc: Document, style: str, rev: str, target: Option<str>) -> str fails { Invalid } {
+    let slots: Vec<MaterialSlot> = []
+    for i in 0..doc.paints.len() {
+        let name = doc.paints[i].name
+        let id = "paint:$name"
+        if target is .Some(key) && key != id { continue }
+        let uses: Vec<PrimitiveUse> = []
+        for j in 0..doc.parts.len() {
+            if doc.parts[j].mesh.material != i { continue }
+            let charts = doc.parts[j].mesh.charts.clone()
+            if charts.is_empty() { charts.push(unknown_chart(0,doc.parts[j].mesh.indices.len())) }
+            uses.push(PrimitiveUse { part:doc.parts[j].name.clone(), node:j, mesh:j, primitive:0, charts:move charts })
+        }
+        if !uses.is_empty() {
+            slots.push(MaterialSlot { id:move id, paint:name.clone(), material:i, uses:move uses })
+        }
+    }
+    if slots.is_empty() { fail Invalid { code:"E_SLOT", message:"expected an active paint slot ID" } }
+    std.json.encode(BindingReport {
+        schema_version:1, generator:"Bone $VERSION", revision:rev.clone(), style:style.clone(),
+        texcoord:"TEXCOORD_0", u_direction:"TANGENT.xyz",
+        v_direction:"TANGENT.w * cross(NORMAL, TANGENT.xyz)", slots:move slots
+    })
+}

@@ -1,0 +1,117 @@
+namespace bone
+
+priv const MAX_TARGETS: u64 = 16
+
+priv struct Constraint { name: str, body: str, line: u64 }
+
+@derive(std.Json)
+priv struct ContextReport {
+    schema_version: u64, style: str, revision: str, dependency_scope: str, fields: Vec<ContextField>
+}
+
+@derive(std.Json)
+priv struct ContextField {
+    definition_id: str, kind: str, unit: str, value: f64, bounds: Option<Bounds>,
+    computed: bool, editable: bool, uses_base: bool, inputs: Vec<str>, downstream: Vec<str>,
+    @std.Json(omit_empty) bound_inputs: Vec<str>,
+    @std.Json(omit_empty) constrains: Vec<str>
+}
+
+priv struct FieldRefs {
+    inputs: Vec<u64> = [], uses_base: bool = false,
+    bound_inputs: Vec<u64> = [], constrains: Vec<u64> = []
+}
+
+// Scan validated expressions only. Numeric suffixes and exponents are
+// not names; sin and cos are ordinary bindings unless followed by '('.
+priv fn field_refs(text: str, line: u64, prior: Map<str,u64>, owner: str) -> FieldRefs fails { Invalid } {
+    let refs = FieldRefs {}
+    let p = ExprCursor { text:text.clone(), line, pos:0 }
+    while p.pos < p.text.len() {
+        let c = expr_peek(p)
+        if expr_is_digit(c) || c == 46 { let _ = expr_number(mut p)?; continue }
+        if !expr_is_ident_start(c) { p.pos += 1; continue }
+        let start = p.pos
+        while expr_is_ident_char(expr_peek(p)) { p.pos += 1 }
+        let name = p.text[start..p.pos].clone()
+        expr_skip_ws(mut p)
+        if (name == "sin" || name == "cos") && expr_peek(p) == 40 { continue }
+        // A style reading its own name sees the hidden base parameter, not
+        // itself. Its base expression is not in the active field snapshot.
+        if name == owner { refs.uses_base = true }
+        if prior.lookup(name) is .Some(i) && !refs.inputs.contains(i) { refs.inputs.push(i) }
+    }
+    refs
+}
+
+// Document order is topological. Follow only active parameter and explicit
+// anchor coordinate references, not ranges, parts, projections or geometry.
+priv fn context_field(fields: Vec<Field>, refs: Vec<FieldRefs>, target: u64) -> ContextField {
+    let inputs: Vec<str> = []
+    for i in refs[target].inputs { inputs.push(fields[i].definition_id.clone()) }
+    let bound_inputs: Vec<str> = []
+    for i in refs[target].bound_inputs { bound_inputs.push(fields[i].definition_id.clone()) }
+    let constrains: Vec<str> = []
+    for i in refs[target].constrains { constrains.push(fields[i].definition_id.clone()) }
+    let downstream: Vec<str> = []
+    let reached = Vec.filled(fields.len(),false)
+    reached[target] = true
+    for i in (target+1)..fields.len() {
+        for j in refs[i].inputs {
+            if reached[j] {
+                reached[i] = true
+                downstream.push(fields[i].definition_id.clone())
+                break
+            }
+        }
+    }
+    let f = fields[target]
+    ContextField {
+        definition_id:f.definition_id.clone(), kind:f.kind.clone(), unit:f.unit.clone(),
+        value:f.value, bounds:f.bounds, computed:f.computed, editable:f.editable,
+        uses_base:refs[target].uses_base, inputs:move inputs, downstream:move downstream,
+        bound_inputs:move bound_inputs, constrains:move constrains
+    }
+}
+
+priv fn context_json(doc: Document, style: str, rev: str, ids: Vec<str>) -> str fails { Invalid } {
+    let prior: Map<str,u64> = Map.new()
+    let refs: Vec<FieldRefs> = []
+    for f in doc.fields {
+        refs.push(if f.computed { field_refs(f.expression,f.source.line,prior,f.name)? } else { FieldRefs {} })
+        prior.insert(f.name.clone(),refs.len()-1)
+    }
+    // Bounds may refer to fields declared after the target. Keep their edges
+    // separate: a change in a limit does not change the constrained value.
+    for c in doc.constraints {
+        let .Some(target) = prior.lookup(c.name) else { continue }
+        let deps = field_refs(c.body,c.line,prior,"")?
+        for i in deps.inputs {
+            if refs[target].bound_inputs.contains(i) { continue }
+            refs[target].bound_inputs.push(i)
+            refs[i].constrains.push(target)
+        }
+    }
+    let fields: Vec<ContextField> = []
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        if !seen.insert(id.clone()) { fail Invalid { code:"E_FIELD", message:"duplicate definition '$id'" } }
+        for i in 0..doc.fields.len() {
+            if doc.fields[i].definition_id == id {
+                fields.push(context_field(doc.fields,refs,i))
+                break
+            }
+        }
+        if fields.len() != seen.len() {
+            fail Invalid { code:"E_FIELD", message:"no active definition at target ${seen.len()} for style $style" }
+        }
+    }
+    let report = std.json.encode(ContextReport {
+        schema_version:1, style:style.clone(), revision:rev.clone(),
+        dependency_scope:"active_field_expressions", fields:move fields
+    })
+    if report.len() > 16384 {
+        fail Invalid { code:"E_CONTEXT_LIMIT", message:"context exceeds 16384 bytes" }
+    }
+    report
+}
