@@ -31,7 +31,19 @@ priv fn panel(mut m: Mesh, p: Vec<Point>, n: Vec<Point>, rows: u64, count: u64, 
     let depth: u64 = if rolled { (rows+1)/2 } else { 1 }
     let dx = if rolled { CLOTH } else { GRAIN }
     let dy = if rolled { CLOTH } else { BOARD }
+    let first_index = m.indices.len()
+    let projected = DIV-4
+    let edge_start = first_index
     for step in 0..depth {
+        if rolled && step == projected {
+            // Stop before the first strip that integrates the rolled edge.
+            edge_start = m.indices.len()
+            m.charts.push(UvChart {
+                surface:if upper { "upper_crown" } else { "lower_crown" },
+                first_index, index_count:m.indices.len()-first_index, scale:"approximate",
+                u_mm_per_uv:.Some(dx), v_mm_per_uv:.Some(dy)
+            })
+        }
         let row = if upper { rows-1-step } else { step }
         let start = m.points.len()
         for i in 0..count {
@@ -39,7 +51,7 @@ priv fn panel(mut m: Mesh, p: Vec<Point>, n: Vec<Point>, rows: u64, count: u64, 
             let delta = sub(p[k],p[pole])
             let x = dot(delta,across)
             let z = dot(delta,vdir)
-            if step >= DIV-4 {
+            if step >= projected {
                 let prev = m.uv[start-count+i]
                 let a = prev.u*CLOTH
                 let b = prev.v*CLOTH
@@ -67,6 +79,7 @@ priv fn panel(mut m: Mesh, p: Vec<Point>, n: Vec<Point>, rows: u64, count: u64, 
             }
         }
     }
+    if rolled { m.charts.push(unknown_chart(edge_start,m.indices.len())) }
 }
 
 // Three explicit topologies: panels unroll from both poles; a loop wraps

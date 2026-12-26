@@ -1,6 +1,6 @@
 namespace bone
 
-priv const VERSION: str = "0.6.0-dev.4d"
+priv const VERSION: str = "0.6.0-dev.4e"
 priv const DOCUMENT_LIMIT: u64 = 65536
 
 @derive(std.Json)
@@ -38,7 +38,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -73,6 +73,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     let context = args[0] == "context"
     let valid = match args[0] {
         "check" | "inspect" => args.len() == 3,
+        "bindings" => args.len() == 3 || args.len() == 4,
         "export" => args.len() == 4,
         "edit" => args.len() == 7,
         "context" => args.len() >= 4 && args.len()-3 <= MAX_TARGETS,
@@ -101,6 +102,11 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     }
     let d = document(text,args[2],inspect || context) catch {
         Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
+    }
+    if args[0] == "bindings" {
+        let report = bindings_json(d,args[2],revision(text),args.get_cloned(3))?
+        std.sys.Stdio.write_out("$report\n")?
+        return
     }
     if context {
         let report = context_json(d,args[2],revision(text),args.slice(3,args.len()))?

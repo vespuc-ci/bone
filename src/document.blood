@@ -300,6 +300,17 @@ priv fn place_shape(mut doc: Document, name: str, mat: u64, clauses: Vec<str>, f
             uv.u = (uv.u*dx/ux).to_f32().to_f64()
             uv.v = (uv.v*dy/uy).to_f32().to_f64()
         }
+        for chart in mut s.mesh.charts {
+            if chart.u_mm_per_uv is .Some(u) { chart.u_mm_per_uv = .Some(u*ux/dx) }
+            if chart.v_mm_per_uv is .Some(v) { chart.v_mm_per_uv = .Some(v*uy/dy) }
+        }
+    }
+    for chart in mut s.mesh.charts {
+        if chart.surface == "upper_crown" || chart.surface == "lower_crown" {
+            // radial_mesh uses RIGHT and cross(RIGHT,UP), before placement.
+            chart.projection_u = components(b.x)
+            chart.projection_v = components(b.z)
+        }
     }
     doc.vertices += s.mesh.points.len()
     if doc.vertices > 1500000 { fail problem(line,"vertex limit exceeded") }

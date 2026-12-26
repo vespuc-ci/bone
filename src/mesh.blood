@@ -1,6 +1,6 @@
 namespace bone
 
-priv struct Mesh { points: Vec<Point>, normals: Vec<Point>, indices: Vec<u32>, uv: Vec<UV>, tangents: Vec<Point>, material: u64 }
+priv struct Mesh { points: Vec<Point>, normals: Vec<Point>, indices: Vec<u32>, uv: Vec<UV>, tangents: Vec<Point>, material: u64, charts: Vec<UvChart> = [] }
 priv const UP: Point = Point { x: 0.0, y: 1.0, z: 0.0 }
 priv const DIV: u64 = 16
 

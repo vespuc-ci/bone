@@ -234,6 +234,10 @@ priv fn flat_box(w: f64, h: f64, d: f64, mat: u64) -> Mesh {
             triangle(mut mesh,k+1,k+3,k+2)
         }
     }
+    mesh.charts.push(UvChart {
+        surface:"flat_faces", first_index:0, index_count:mesh.indices.len(), scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
     mesh
 }
 

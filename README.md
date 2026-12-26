@@ -106,6 +106,28 @@ Bone validates the full candidate in the requested style before publishing it to
 - `bound_inputs` and `constrains` list direct range references in each direction when present. A limit change does not by itself change a value.
 - Treat dependencies as context, not additional edit targets. Use the same `edit` command for a manual or suggested literal. The client must bind the revision and style, authorize the requested ID and choose a fresh path. Neither command calls a model or runs a queue.
 
+### Discover material bindings
+
+```sh
+./out/csbone bindings examples/armchair.bone C
+./out/csbone bindings examples/armchair.bone C paint:upholstery
+```
+
+`bindings MODEL A|C [paint:NAME]` is read-only. JSON `schema_version: 1` lists only paints used by a primitive. Persist `slots[].id` within the document lineage, not array positions, texture names or material indices. The optional selector matches one ID exactly. A missing, renamed or unused paint returns `E_SLOT` (exit 2, empty stdout); never substitute another slot. A part referencing an undeclared paint fails document validation.
+
+- Run discovery and export on the same immutable input. Store `revision` (as in `inspect`) and `style` alongside the export; the GLB carries neither. Compare `style` with the export report and `generator` with GLB `asset.generator`. Rediscover after edits. Check `slots[].material` against the GLB material name (`paint`) and each `uses[]` entry against the node and mesh names (`part`), node → mesh and primitive → material references. All GLB indices are zero-based. Reject stale or mismatched links.
+- `paint:upholstery` targets `seat.cushion` and `back.cushion`, not `paint:welt` or `paint:wood`. Paints can share images: do not overwrite a shared image to change one slot. Neither `boneRegions` nor `boneQuadOwners` creates paint slots.
+- `texcoord` identifies the exported UV set. `u_direction` and `v_direction` describe the glTF shading frame per vertex, including mirrored handedness. For geometric derivatives use indexed `POSITION` and `TEXCOORD_0`, not a single world direction for an entire curved part.
+- `uses[].charts` partitions the primitive's index stream. `first_index` and `index_count` count index elements, not bytes or triangles. Charts describe scale, **not** separate material assignments.
+
+| `scale` | Meaning of `u_mm_per_uv` and `v_mm_per_uv` |
+| --- | --- |
+| `exact` | Planar faces of a zero-bevel box, up to float32 rounding. Walnut uses 480 and 96 mm/UV respectively. |
+| `approximate` | Radial `upper_crown` and `lower_crown`: distances projected on `projection_u` and `projection_v` (placed unit vectors). Surface paths can be longer. |
+| `unknown` | Both values are `null`. Includes rolled edges, piping and beams. No implied fallback. |
+
+For each supported axis, multiply UV by `mm_per_uv / repeat_mm`. The armchair seat crown uses 32 mm/UV on both axes: a 40 mm repeat needs a factor of 0.8 even after `edit` changes `param:width` from `820mm` to `960mm`. More repeats fit across the wider crown. This is a projected repeat, not a guarantee of uniform distances over folds or an entire primitive. Studio handles texture assignment, channel mapping, color changes and packaging.
+
 ## Limits
 
 Bone is a document-to-GLB exporter, not an interactive editor, project manager, or production queue. Both `edit` and `export` refuse to overwrite existing files. They publish through a temporary file in the target directory, so that directory must support hard links. The full document syntax, geometry reference, and detailed scope follow below; they are the contract `check` validates against.
@@ -118,7 +140,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Document syntax
 
-`0.6.0-dev.4d` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
+`0.6.0-dev.4e` — Examples: [lamp](examples/lamp.bone), [weekender](examples/weekender.bone), [curtain](examples/curtain.bone), [espresso](examples/espresso.bone), [bracket](examples/bracket.bone), [armchair](examples/armchair.bone), [seat](examples/seat.bone), [bottle](examples/bottle.bone)
 
 ```text
 model Stand
