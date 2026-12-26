@@ -1,0 +1,11 @@
+model Pier
+param width = 1200mm
+range width = 900mm,1800mm
+param end = width/2-85mm
+paint ash = 0.48,0.25,0.11,0,0.47
+paint ink = 0.028,0.045,0.054,0.23,0.39
+part seat ash = box width,40mm,390mm,5mm | at 0mm,410mm,0mm
+part front ink = box 46mm,410mm,46mm,2mm | at end,0mm,135mm | mirror x
+part back ink = box 46mm,410mm,46mm,2mm | at end,0mm,-135mm | mirror x
+part rail ink = box 34mm,52mm,290mm,2mm | at end,345mm,0mm | mirror x
+part spine ink = box width-170mm,52mm,38mm,2mm | at 0mm,345mm,0mm
