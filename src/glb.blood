@@ -1,0 +1,138 @@
+namespace bone
+
+priv fn pack(mut data: std.bytes.Bytes, p: Point) {
+    data.push_u32_le(p.x.to_f32().to_bits())
+    data.push_u32_le(p.y.to_f32().to_bits())
+    data.push_u32_le(p.z.to_f32().to_bits())
+}
+
+priv struct Buffer { data: std.bytes.Bytes, views: Vec<str>, accessors: Vec<str>, meshes: Vec<str>, nodes: Vec<str>, images: Vec<str> }
+
+priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str) {
+    let v = mesh.points.len()
+    let n = mesh.indices.len()
+    let start = buf.data.len()
+    let lo = mesh.points[0]
+    let hi = mesh.points[0]
+    for p in mesh.points {
+        lo = Point { x: std.num.min(lo.x,p.x), y: std.num.min(lo.y,p.y), z: std.num.min(lo.z,p.z) }
+        hi = Point { x: std.num.max(hi.x,p.x), y: std.num.max(hi.y,p.y), z: std.num.max(hi.z,p.z) }
+        pack(mut buf.data, p)
+    }
+    for p in mesh.normals { pack(mut buf.data, p) }
+    for uv in mesh.uv {
+        buf.data.push_u32_le(uv.u.to_f32().to_bits())
+        buf.data.push_u32_le(uv.v.to_f32().to_bits())
+    }
+    for i in 0..v {
+        pack(mut buf.data,mesh.tangents[i])
+        buf.data.push_u32_le(mesh.uv[i].sign.to_f32().to_bits())
+    }
+    for i in mesh.indices { buf.data.push_u32_le(i) }
+    let k = buf.views.len()
+    let label = std.json.encode(name)
+    buf.nodes.push("{\"name\":$label,\"mesh\":${buf.meshes.len()}${extra}}")
+    buf.meshes.push("{\"name\":$label,\"primitives\":[{\"attributes\":{\"POSITION\":$k,\"NORMAL\":${k+1},\"TEXCOORD_0\":${k+2},\"TANGENT\":${k+3}},\"indices\":${k+4},\"material\":${mesh.material}}]}")
+    let bounds = "\"min\":[${lo.x},${lo.y},${lo.z}],\"max\":[${hi.x},${hi.y},${hi.z}]"
+    buf.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":${12*v},\"target\":34962}")
+    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+12*v},\"byteLength\":${12*v},\"target\":34962}")
+    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+24*v},\"byteLength\":${8*v},\"target\":34962}")
+    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+32*v},\"byteLength\":${16*v},\"target\":34962}")
+    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+48*v},\"byteLength\":${4*n},\"target\":34963}")
+    buf.accessors.push("{\"bufferView\":$k,\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\",$bounds}")
+    buf.accessors.push("{\"bufferView\":${k+1},\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\"}")
+    buf.accessors.push("{\"bufferView\":${k+2},\"componentType\":5126,\"count\":$v,\"type\":\"VEC2\"}")
+    buf.accessors.push("{\"bufferView\":${k+3},\"componentType\":5126,\"count\":$v,\"type\":\"VEC4\"}")
+    buf.accessors.push("{\"bufferView\":${k+4},\"componentType\":5125,\"count\":$n,\"type\":\"SCALAR\"}")
+}
+
+priv struct Part { name: str, mesh: Mesh, extra: str }
+
+priv fn image(mut buf: Buffer, bytes: std.bytes.Bytes, name: str) {
+    buf.images.push("{\"name\":\"$name\",\"bufferView\":${buf.views.len()},\"mimeType\":\"image/png\"}")
+    buf.views.push("{\"buffer\":0,\"byteOffset\":${buf.data.len()},\"byteLength\":${bytes.len()}}")
+    buf.data.push_bytes(bytes.view_of())
+    while buf.data.len()%4 != 0 { buf.data.push_byte(0) }
+}
+
+priv struct Paint { name: str, rgb: Point, metal: f64, rough: f64, texture: str, two_sided: bool = false }
+
+priv fn unit01(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { return 0.0 }
+    if x < 0.0 { return 0.0 }
+    if x > 1.0 { return 1.0 }
+    x
+}
+
+// Texture sets are emitted once each in fixed order weave, walnut,
+// weave_dyed, walnut_dyed. Neutral sets reuse the legacy grayscale maps;
+// dyed sets reuse the colored non-neutral maps. `simple` (stylized) selects
+// the subdued variant in both. Plain paints emit no images, textures or
+// sampler references at all.
+priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool) -> str {
+    let sets: Vec<str> = ["weave","walnut","weave_dyed","walnut_dyed"]
+    let bases: Map<str,u64> = Map.new()
+    for tex in sets {
+        let used = for p in paints { if p.texture == tex { break true } } else { false }
+        if !used { continue }
+        bases.insert(tex.clone(),buf.images.len())
+        let layers = surface_maps(tex.starts_with("walnut"),stylized,!tex.ends_with("_dyed"))
+        image(mut buf,layers.color,"$tex.color")
+        image(mut buf,layers.normal,"$tex.normal")
+        image(mut buf,layers.surface,"$tex.roughness")
+    }
+    let materials: Vec<str> = []
+    for item in paints {
+        let r = unit01(item.rgb.x)
+        let g = unit01(item.rgb.y)
+        let b = unit01(item.rgb.z)
+        let metal = unit01(item.metal)
+        let rough = unit01(item.rough)
+        let label = std.json.encode(item.name)
+        if item.two_sided { label.push(",\"doubleSided\":true") }
+        if bases.lookup(item.texture) is .Some(base) {
+            materials.push("{\"name\":$label,\"normalTexture\":{\"index\":${base+1}},\"pbrMetallicRoughness\":{\"baseColorFactor\":[$r,$g,$b,1],\"baseColorTexture\":{\"index\":$base},\"metallicFactor\":$metal,\"roughnessFactor\":$rough,\"metallicRoughnessTexture\":{\"index\":${base+2}}}}")
+        } else {
+            materials.push("{\"name\":$label,\"pbrMetallicRoughness\":{\"baseColorFactor\":[$r,$g,$b,1],\"metallicFactor\":$metal,\"roughnessFactor\":$rough}}")
+        }
+    }
+    let result = "\"materials\":[${std.text.join(materials, ",")}],"
+    if buf.images.len() > 0 {
+        let textures: Vec<str> = []
+        for i in 0..buf.images.len() { textures.push("{\"source\":$i,\"sampler\":0}") }
+        result.push("\"textures\":[${std.text.join(textures, ",")}],")
+        result.push("\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],\"images\":[${std.text.join(buf.images, ",")}],")
+    }
+    result
+}
+
+
+priv fn json_close(mut buf: Buffer, roots: Vec<u64>, block: str, generator: str) -> std.bytes.Bytes {
+    let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"$generator\"},\"scene\":0,\"scenes\":[{\"nodes\":${std.json.encode(roots)}}],"
+    json.push("\"nodes\":[${std.text.join(buf.nodes, ",")}],\"meshes\":[${std.text.join(buf.meshes, ",")}],")
+    json.push(block)
+    json.push("\"buffers\":[{\"byteLength\":${buf.data.len()}}],\"bufferViews\":[${std.text.join(buf.views, ",")}],\"accessors\":[${std.text.join(buf.accessors, ",")}]}")
+    while json.len()%4 != 0 { json.push(" ") }
+    let size = 28 + json.len() + buf.data.len()
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_str("JSON")
+    out.push_str(json)
+    out.push_u32_le(buf.data.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(buf.data.view_of())
+    out
+}
+
+priv fn painted_glb(parts: Vec<Part>, paints: Vec<Paint>, stylized: bool) -> std.bytes.Bytes {
+    let buf = Buffer { data: std.bytes.Bytes.new(), views: [], accessors: [], meshes: [], nodes: [], images: [] }
+    let roots: Vec<u64> = []
+    for item in parts {
+        roots.push(buf.nodes.len())
+        part(mut buf, item.name, item.mesh, item.extra)
+    }
+    json_close(mut buf, roots, painted_surfaces(mut buf, paints, stylized), "Bone $VERSION")
+}

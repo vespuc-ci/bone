@@ -1,0 +1,10 @@
+model Saddle
+# A one-piece mounting shoe, with a raised flange, milled pocket and through slot.
+param width = 136mm
+range width = 110mm,180mm
+param lift = 44mm
+param yaw = 14deg
+paint alloy = 0.38,0.44,0.53,0.85,0.29
+paint copper = 0.78,0.27,0.075,0.81,0.34
+part shoe alloy = machine stock base width,12mm,84mm; union flange 0mm,10mm,-34mm,width,lift,16mm; intersect trim 0mm,-2mm,0mm,width-6mm,80mm,100mm; cut recess width/4,8mm,9mm,30mm,9mm,28mm; cut slot -width/4,-2mm,8mm,13mm,18mm,38mm | face pad recess top | rotate 0deg,yaw,0deg
+part boss copper = cylinder 11mm,10mm,1mm | on shoe.face.pad

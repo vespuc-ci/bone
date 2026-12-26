@@ -1,0 +1,105 @@
+namespace bone
+
+priv fn check_range(name: str, body: str, vars: Vec<Binding>, line: u64) fails { Invalid } {
+    let bounds = body.split(",")
+    if bounds.len() != 2 { fail problem(line,"range $name = minimum, maximum") }
+    let value = expr_lookup(vars,name,line)?
+    let lo = quantity(bounds[0],vars,value.kind,line)?
+    let hi = quantity(bounds[1],vars,value.kind,line)?
+    if lo > hi { fail problem(line,"empty range for $name: $lo..$hi") }
+    if value.value < lo || value.value > hi {
+        let unit = if value.kind == 1 { "mm" } else if value.kind == 2 { "deg" } else { "" }
+        fail Invalid { code:"E_RANGE",message:"line $line: $name = ${value.value}$unit; expected $lo..$hi$unit" }
+    }
+}
+
+priv fn read_contour(body: str, vars: Vec<Binding>, line: u64) -> Contour fails { Invalid } {
+    let f = body.split(",")
+    if f.len() != 5 { fail problem(line,"contour expects width, depth, exponent, height, dip") }
+    let w = quantity(f[0],vars,1,line)?
+    let d = quantity(f[1],vars,1,line)?
+    let n = quantity(f[2],vars,0,line)?
+    let h = quantity(f[3],vars,1,line)?
+    let dip = quantity(f[4],vars,1,line)?
+    if w <= 0.0 || d <= 0.0 || n < 1.0 || n > 32.0 { fail problem(line,"positive dimensions and exponent in 1..32 required") }
+    Contour { points:boundary(w,d,n,h,dip), line }
+}
+
+// Four cubic spans. The shared middle knot is the named contour itself.
+// Controls use radial scale, radial offset, absolute height and a fraction
+// of local contour height. Poles have no radial or wave component.
+priv fn read_meridian(body: str, vars: Vec<Binding>, line: u64) -> Meridian fails { Invalid } {
+    let controls = body.split(";")
+    if controls.len() != 13 || controls[6].trim() != "rim" { fail problem(line,"meridian expects pole; five controls; rim; five controls; pole") }
+    let knots: Vec<Knot> = []
+    for i in 0..controls.len() {
+        if i == 6 {
+            knots.push(Knot { scale:1.0,offset:0.0,y:0.0,wave:1.0 })
+        } else if i == 0 || i == 12 {
+            knots.push(Knot { scale:0.0,offset:0.0,y:quantity(controls[i],vars,1,line)?,wave:0.0 })
+        } else {
+            let f = controls[i].split(",")
+            if f.len() != 4 { fail problem(line,"control $i: scale, offset, height, wave") }
+            let scale = quantity(f[0],vars,0,line)?
+            let wave = quantity(f[3],vars,0,line)?
+            if scale < 0.0 || wave < 0.0 || wave > 1.0 { fail problem(line,"control $i: expected nonnegative scale and wave in 0..1") }
+            knots.push(Knot { scale,offset:quantity(f[1],vars,1,line)?,y:quantity(f[2],vars,1,line)?,wave })
+        }
+    }
+    if knots[12].y <= knots[0].y { fail problem(line,"last pole must be above first pole") }
+    Meridian { knots:move knots,line }
+}
+
+priv fn check_controls(ring: Contour, curve: Meridian, line: u64) fails { Invalid } {
+    let radius = ring.points[0].x
+    for p in ring.points { radius = std.num.min(radius,length(xyz(p.x,0.0,p.z))) }
+    for i in 1..12 {
+        let k = curve.knots[i]
+        if radius*k.scale+k.offset < 0.0 { fail problem(line,"meridian control $i crosses the axis of this contour") }
+    }
+}
+
+priv fn contour_shape(kind: str, fields: Vec<str>, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    if fields.len() != 3 { fail problem(line,"expected radial contour, meridian, folds or loop contour, radius, offset ratio") }
+    let name = fields[0].trim()
+    let .Some(ring) = doc.contours.get_view(name) else { fail problem(line,"unknown contour '$name'") }
+    if ring.line >= line { fail problem(line,"declare contour '$name' before use") }
+    let weight = quantity(fields[2],vars,0,line)?
+    if weight < 0.0 || weight > 1.0 { fail problem(line,"$kind: last argument must be in 0..1") }
+    if kind == "loop" {
+        let r = quantity(fields[1],vars,1,line)?
+        if r <= 0.0 { fail problem(line,"loop requires a positive radius") }
+        let mesh = loop_mesh(ring.points,r,weight,mat)?
+        let start = add(ring.points[0],mul(RIGHT,r*weight))
+        return Shape { mesh:move mesh,start,end:start }
+    }
+    let key = fields[1].trim()
+    let .Some(curve) = doc.curves.get_view(key) else { fail problem(line,"unknown meridian '$key'") }
+    if curve.line >= line { fail problem(line,"declare meridian '$key' before use") }
+    check_controls(ring,curve,line)?
+    Shape { mesh:radial_mesh(ring.points,curve,weight,mat),start:mul(UP,curve.knots[0].y),end:mul(UP,curve.knots[12].y) }
+}
+
+// A directional bound on one sampled meridian, not a whole-object collision
+// test. Include a user-defined clearance radius around the shared contour.
+priv fn project_section(body: str, doc: Document, line: u64) -> (f64,f64) fails { Invalid } {
+    let f = body.split(",")
+    if f.len() != 7 { fail problem(line,"project expects contour, meridian, angle, dx, dy, dz, clearance") }
+    let .Some(ring) = doc.contours.get_view(f[0].trim()) else { fail problem(line,"unknown contour") }
+    let .Some(curve) = doc.curves.get_view(f[1].trim()) else { fail problem(line,"unknown meridian") }
+    check_controls(ring,curve,line)?
+    let angle = quantity(f[2],doc.vars,2,line)?
+    let dir = xyz(quantity(f[3],doc.vars,0,line)?,quantity(f[4],doc.vars,0,line)?,quantity(f[5],doc.vars,0,line)?)
+    let clearance = quantity(f[6],doc.vars,1,line)?
+    if angle < 0.0 || angle > 360.0 || length(dir) < 1.0e-9 || clearance < 0.0 { fail problem(line,"project requires 0..360deg, nonzero direction and nonnegative clearance") }
+    let p = ring.points[std.f64.round(angle*STEPS.to_f64()/360.0).to_u64()%STEPS]
+    let axis = unit(dir)
+    let lo = dot(axis,p)-clearance
+    let hi = dot(axis,p)+clearance
+    for j in 0..=(4*DIV) {
+        let value = dot(axis,section(p,j,curve))
+        lo = std.num.min(lo,value)
+        hi = std.num.max(hi,value)
+    }
+    (lo,hi)
+}

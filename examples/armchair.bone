@@ -1,0 +1,148 @@
+model Armchair
+# Overall dimensions and the finished seat height.
+param width = 820mm
+param arm = 78mm
+param height = 430mm
+param depth = 570mm
+param rake = 12deg
+param radius = 3mm
+style A radius = 7mm
+param backRadius = 3mm
+style A backRadius = 6mm
+param reserve = 12mm
+param allowance = 44mm
+range arm = 68mm, 100mm
+range height = 400mm, 480mm
+range depth = 520mm, 650mm
+range rake = 10deg, 15deg
+range width = 2*arm+allowance+320mm, 2*arm+allowance+1000mm
+range radius = 2mm, reserve
+range backRadius = 2mm, reserve
+param span = width-2*arm-allowance
+param red = 0.69
+style A red = 0.34
+param green = 0.63
+style A green = 0.55
+param blue = 0.56
+style A blue = 0.59
+paint upholstery weave_dyed = 1,1,1,0,1
+paint welt weave_dyed = red,green,blue,0,1
+paint wood walnut_dyed = 1,1,1,0,1
+
+# Seat and back use different outlines but share the same cross section.
+param power = 5.6
+style A power = 3.6
+param dip = 4mm
+style A dip = 8mm
+param level = 93mm
+param crown = 130mm
+style A crown = 178mm
+param belly = 10mm
+style A belly = 17mm
+param shoulder = 28mm
+style A shoulder = 46mm
+param damp = 0.55
+style A damp = 0.88
+param slope = 0.12
+style A slope = 0.29
+param roll = 5mm
+style A roll = 9mm
+param lift = -6mm
+style A lift = 0mm
+param folds = 1
+style A folds = 0
+param edge = shoulder + damp*level
+param follow = 1-damp
+contour outline = span, depth, power, level, dip
+contour backLine = span, 466mm, power, level, dip
+meridian cushion = 0mm; 0.82,0mm,0mm,0; 1,belly,0mm,0; 1,belly,0mm,0.53; 1,belly,24mm,0.53; 1,8mm,-6mm,1; rim; 1,roll,11mm,1; 1,-15mm,edge-27mm*slope,follow; 1,-42mm,edge,follow; 1,-110mm,edge+68mm*slope,follow; 0.38,0mm,crown+lift,0; crown
+part seat.cushion upholstery = radial outline, cushion, folds | from high | at 0mm,height,0mm
+part seat.piping welt = loop outline, radius, 0.4 | offset 0mm,seat.cushion.start.y,0mm
+
+# Keep 5 mm between the two projected sections. Reserve the maximum
+# cord on the seat so changing that single trim never moves the frame.
+param base = seat.cushion.start.y
+param backY = height + 170mm
+param sn = sin(rake)
+param cs = cos(rake)
+param diag = cos(45deg)
+project rearEdge = outline, cushion, 270deg, 0,1,-1, 1.4*reserve
+project lowerEdge = backLine, cushion, 90deg, 0,sn-cs,-cs-sn, 1.4*backRadius
+param backZ = (rearEdge.max+5mm-lowerEdge.min+(base-backY)*diag)/(-diag)
+anchor hinge = 0mm,backY,backZ
+part back.cushion upholstery = radial backLine, cushion, folds | at hinge | rotate 90deg-rake,0deg,0deg
+part back.piping welt = loop backLine, backRadius, 0.4 | offset 0mm,hinge.y,hinge.z | rotate 90deg-rake,0deg,0deg
+
+# The deck sinks 3 mm into the base. Each side translates rigidly.
+param x = (width-arm)/2
+param railY = base-31mm
+param rear = backZ-(railY-backY)*sn/cs-14mm
+param front = depth/2-68mm
+param corner = 5mm
+style A corner = 14mm
+param armCorner = 10mm
+style A armCorner = 21mm
+param bow = -23mm
+style A bow = -34mm
+anchor zero = 0mm,0mm,0mm
+anchor deckLow = 0mm,railY,0mm
+anchor deckHigh = 0mm,base+3mm,0mm
+part frame.deck wood = beam deckLow,deckHigh,y,2*x-34mm,depth-14mm,corner,1,1,zero,0deg,band
+anchor apronL = -x+13mm,base-52mm,front
+anchor apronR = x-13mm,base-52mm,front
+anchor apronBow = 0mm,-2mm,24mm
+part frame.apron wood = beam apronL,apronR,x,52mm,45mm,corner,1,1,apronBow
+
+param topY = height+360mm
+param topZ = backZ-(topY-backY)*sn/cs-14mm
+param armY = height+205mm
+param armZ = rear+(topZ-rear)*((armY-railY)/(topY-railY))
+param tipY = height+156mm
+param tipZ = depth/2+2mm
+param t = (front-armZ)/(tipZ-armZ)
+param supportY = armY*(1-t)+tipY*t+bow*4*t*(1-t)-14mm
+anchor armBow = 0mm,bow,0mm
+anchor postBow = 0mm,0mm,-28mm
+
+anchor jointL = -x,railY,rear
+anchor frontL = -x,railY,front
+anchor rearFootL = -x-10mm,0mm,rear-61mm
+anchor postL = -x,railY-3mm,rear
+anchor topL = -x,topY,topZ
+anchor armL = -x,armY,armZ
+anchor tipL = -x,tipY,tipZ
+anchor footL = -x-9mm,0mm,front+63mm
+anchor lowL = -x,railY-3mm,front
+anchor highL = -x,supportY,front
+part rail.left wood = beam jointL,frontL,z,50mm,64mm,corner
+part leg.rear.left wood = beam rearFootL,rail.left.start,y,52mm,66mm,corner,0.61,1
+part post.left wood = beam postL,topL,y,50mm,56mm,corner,1,0.83
+part arm.left wood = beam armL,tipL,z,arm,48mm,armCorner,0.69,1,armBow
+part leg.front.left wood = beam footL,rail.left.end,y,51mm,58mm,corner,0.59,1
+part support.left wood = beam lowL,highL,y,49mm,54mm,corner,1,0.82,postBow
+
+anchor jointR = x,railY,rear
+anchor frontR = x,railY,front
+anchor rearFootR = x+10mm,0mm,rear-61mm
+anchor postR = x,railY-3mm,rear
+anchor topR = x,topY,topZ
+anchor armR = x,armY,armZ
+anchor tipR = x,tipY,tipZ
+anchor footR = x+9mm,0mm,front+63mm
+anchor lowR = x,railY-3mm,front
+anchor highR = x,supportY,front
+part rail.right wood = beam jointR,frontR,z,50mm,64mm,corner
+part leg.rear.right wood = beam rearFootR,rail.right.start,y,52mm,66mm,corner,0.61,1
+part post.right wood = beam postR,topR,y,50mm,56mm,corner,1,0.83
+part arm.right wood = beam armR,tipR,z,arm,48mm,armCorner,0.69,1,armBow
+part leg.front.right wood = beam footR,rail.right.end,y,51mm,58mm,corner,0.59,1
+part support.right wood = beam lowR,highR,y,49mm,54mm,corner,1,0.82,postBow
+
+# Rails follow the same rake as the back.
+param crossSpan = x-10mm
+anchor bottomL = -crossSpan,backY-86mm*cs-15mm*sn,backZ+86mm*sn-15mm*cs
+anchor bottomR = crossSpan,bottomL.y,bottomL.z
+anchor upperL = -crossSpan,backY+112mm*cs-15mm*sn,backZ-112mm*sn-15mm*cs
+anchor upperR = crossSpan,upperL.y,upperL.z
+part back.lower wood = beam bottomL,bottomR,x,94mm,42mm,corner,1,1,zero,-rake
+part back.upper wood = beam upperL,upperR,x,94mm,42mm,corner,1,1,zero,-rake

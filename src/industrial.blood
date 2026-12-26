@@ -1,0 +1,88 @@
+namespace bone
+
+priv fn industrial(kind: str, fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let n: u64 = if kind == "plate" { 6 } else { 7 }
+    if fields.len() != n { fail problem(line,"$kind expects $n arguments") }
+    let dims: Vec<f64> = []
+    for i in 0..n {
+        let unit_kind: u64 = if kind != "form" || i < 4 { 1 } else if i == 4 { 0 } else { 2 }
+        dims.push(quantity(fields[i],vars,unit_kind,line)?)
+    }
+    if kind == "form" { return formed(dims[0],dims[1],dims[2],dims[3],dims[4],dims[5],dims[6],mat)? }
+    let mesh = if kind == "shell" {
+        shell_mesh(dims[0],dims[1],dims[2],dims[3],dims[4],dims[5],dims[6],mat)?
+    } else { edge_plate(dims,mat)? }
+    Shape { mesh:move mesh,start:xyz(0.0,0.0,0.0),end:mul(UP,dims[1]) }
+}
+
+// The stock defines the placement frame even when a later tool trims an end.
+priv fn machined(args: str, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let steps = args.split(";")
+    if steps.len() > 24 { fail problem(line,"machine: at most 24 blocks including stock") }
+    let blocks: Vec<Block> = []
+    let names: Vec<str> = []
+    for i in 0..steps.len() {
+        let (op,tail) = command(steps[i])
+        let (name,values) = command(tail)
+        if (i == 0 && op != "stock") || (i > 0 && op != "union" && op != "intersect" && op != "cut") {
+            fail problem(line,"machine: start with stock, then use union, cut or intersect")
+        }
+        identifier(name,line)?
+        if names.contains(name) { fail problem(line,"duplicate machining region '$name'") }
+        let args_mm = values.split(",")
+        let n: u64 = if i == 0 { 3 } else { 6 }
+        if args_mm.len() != n { fail problem(line,"$op $name expects $n lengths") }
+        let a: Vec<f64> = []
+        for f in args_mm { a.push(quantity(f,vars,1,line)?) }
+        let w = a[n-3]
+        let h = a[n-2]
+        let d = a[n-1]
+        if w <= 0.0 || h <= 0.0 || d <= 0.0 { fail problem(line,"$name: dimensions must be positive") }
+        let p = if i == 0 { xyz(0.0,0.0,0.0) } else { xyz(a[0],a[1],a[2]) }
+        let lo = add(p,xyz(-w*0.5,0.0,-d*0.5))
+        let hi = add(p,xyz(w*0.5,h,d*0.5))
+        if hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z { fail problem(line,"$name: block below coordinate precision") }
+        blocks.push(Block { op:move op,lo,hi })
+        names.push(move name)
+    }
+    let (mesh,owners) = grid_boolean(blocks,mat)?
+    for i in 0..names.len() {
+        if !owners.contains(i) { fail Invalid { code:"E_REGION",message:"line $line: region '${names[i]}' has no surviving face" } }
+    }
+    Shape { mesh:move mesh,start:xyz(0.0,0.0,0.0),end:mul(UP,blocks[0].hi.y),regions:move names,owners:move owners }
+}
+
+// A face attachment must still cover exactly one rectangle. Never silently
+// bind the middle of a hole or pick an arbitrary island after an edit.
+priv fn face_centre(s: Shape, label: str, side: str, line: u64) -> (Point,Point) fails { Invalid } {
+    if s.regions.is_empty() { fail problem(line,"face requires a machine part") }
+    if !s.regions.contains(label) { fail problem(line,"unknown region '$label'; available: ${std.text.join(s.regions, ", ")}") }
+    let dir = match side {
+        "top" => UP, "bottom" => mul(UP,-1.0), "front" => FRONT,
+        "back" => mul(FRONT,-1.0), "left" => mul(RIGHT,-1.0), "right" => RIGHT,
+        _ => fail problem(line,"unknown face direction '$side'"),
+    }
+    let lo = xyz(0.0,0.0,0.0)
+    let hi = lo
+    let area: f64 = 0.0
+    for i in 0..s.owners.len() {
+        let k = 4*i
+        if s.regions[s.owners[i]] != label || dot(s.mesh.normals[k],dir) < 0.99 { continue }
+        let a = s.mesh.points[k]
+        let b = s.mesh.points[k+1]
+        let c = s.mesh.points[k+2]
+        if area == 0.0 { lo = a; hi = a }
+        area += length(cross(sub(b,a),sub(c,a)))
+        for j in k..(k+4) {
+            let p = s.mesh.points[j]
+            lo = xyz(std.num.min(lo.x,p.x),std.num.min(lo.y,p.y),std.num.min(lo.z,p.z))
+            hi = xyz(std.num.max(hi.x,p.x),std.num.max(hi.y,p.y),std.num.max(hi.z,p.z))
+        }
+    }
+    let span = sub(hi,lo)
+    let rect = span.x*span.y + span.y*span.z + span.z*span.x
+    if area == 0.0 || dot(span,dir) != 0.0 || std.f64.abs(area-rect) > rect*1.0e-10 {
+        fail Invalid { code:"E_REGION",message:"line $line: '$label $side' must resolve to one nonempty rectangular face" }
+    }
+    (mul(add(lo,hi),0.5),dir)
+}

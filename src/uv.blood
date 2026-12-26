@@ -1,0 +1,121 @@
+namespace bone
+
+@derive(Copy)
+priv struct UV { u: f64, v: f64, sign: f64 }
+
+priv fn vertex(mut m: Mesh, p: Point, n: Point, uv: UV, du: Point) {
+    m.points.push(p)
+    m.normals.push(n)
+    m.uv.push(UV { u:uv.u.to_f32().to_f64(), v:uv.v.to_f32().to_f64(), sign:uv.sign })
+    m.tangents.push(unit(sub(du,mul(n,dot(n,du)))))
+}
+
+priv fn strip(mut m: Mesh, start: u64, count: u64) {
+    let stride = count+1
+    for i in 0..count {
+        let a = start+i
+        let b = a+1
+        triangle(mut m, a, a+stride, b)
+        triangle(mut m, b, a+stride, b+stride)
+    }
+}
+
+// Unroll each half of a panel surface from its pole to the sewn boundary.
+// Planar distance on the crown, then integrate the rolled edge in mm.
+priv fn panel(mut m: Mesh, p: Vec<Point>, n: Vec<Point>, rows: u64, count: u64, upper: bool, across: Point, axis: Point, rolled: bool) {
+    let pole = rows*count + (if upper { 1 } else { 0 })
+    let sign = if upper { -1.0 } else { 1.0 }
+    let vdir = cross(across,axis)
+    let first = m.points.len()
+    vertex(mut m,p[pole],n[pole],UV { u:0.0,v:0.0,sign },across)
+    let depth: u64 = if rolled { (rows+1)/2 } else { 1 }
+    let dx = if rolled { CLOTH } else { GRAIN }
+    let dy = if rolled { CLOTH } else { BOARD }
+    for step in 0..depth {
+        let row = if upper { rows-1-step } else { step }
+        let start = m.points.len()
+        for i in 0..count {
+            let k = row*count+i
+            let delta = sub(p[k],p[pole])
+            let x = dot(delta,across)
+            let z = dot(delta,vdir)
+            if step >= DIV-4 {
+                let prev = m.uv[start-count+i]
+                let a = prev.u*CLOTH
+                let b = prev.v*CLOTH
+                let scale = 1.0+length(sub(p[k],p[if upper { k+count } else { k-count }]))/std.f64.sqrt(a*a+b*b)
+                x = a*scale
+                z = b*scale
+            }
+            let uv = UV { u:x/dx,v:z/dy,sign }
+            // For a rolled panel rotate the flat tangent around the local bend axis.
+            let up = mul(axis,-sign)
+            let du = sub(across,mul(add(up,n[k]),dot(across,n[k])/(1.0+dot(up,n[k]))))
+            vertex(mut m,p[k],n[k],uv,du)
+        }
+        for i in 0..count {
+            let a = start+i
+            let b = start+(i+1)%count
+            if step == 0 {
+                if upper { triangle(mut m,first,b,a) } else { triangle(mut m,first,a,b) }
+            } else if upper {
+                triangle(mut m,a,a-count,b)
+                triangle(mut m,b,a-count,b-count)
+            } else {
+                triangle(mut m,a-count,a,b-count)
+                triangle(mut m,b-count,a,b)
+            }
+        }
+    }
+}
+
+// Three explicit topologies: panels unroll from both poles; a loop wraps
+// periodically at CLOTH scale; a planar strip runs along its length at
+// GRAIN/BOARD scale. looped distinguishes loop from planar.
+priv fn unwrap(mut m: Mesh, p: Vec<Point>, n: Vec<Point>, rows: u64, count: u64, axis: Point, across: Point, looped: bool, band: bool, panels: bool) {
+    if !looped {
+        panel(mut m,p,n,rows,count,false,across,axis,panels)
+        panel(mut m,p,n,rows,count,true,across,axis,panels)
+        if panels { return }
+    }
+    let planar = !looped
+    let arc: Vec<f64> = [0.0]
+    let base = if planar { (rows/2)*count } else { (rows/4)*count }
+    let total = 0.0
+    for i in 0..count {
+        total += length(sub(p[base+(i+1)%count],p[base+i]))
+        arc.push(total)
+    }
+    // For a slab swept through its thickness, run the edge band along the rim.
+    let span = if band { GRAIN } else if planar { BOARD } else { CLOTH }
+    let repeats = std.f64.max(1.0,std.f64.round(total/span))
+    let turns = if planar {
+        0.0
+    } else {
+        let circumference = TAU*0.5*length(sub(p[0],p[(rows/2)*count]))
+        std.f64.max(1.0,std.f64.round(circumference/CLOTH))
+    }
+    let last = if planar { rows-1 } else { rows }
+    let distance = 0.0
+    for j in 0..=last {
+        let row = j%rows
+        let start = m.points.len()
+        let prev = if row == 0 { if planar { 0 } else { rows-1 } } else { row-1 }
+        let next = if row+1 == rows { if planar { row } else { 0 } } else { row+1 }
+        if planar && j > 0 { distance += length(sub(p[row*count],p[prev*count])) }
+        for i in 0..=count {
+            let col = i%count
+            let k = row*count+col
+            let around = repeats*arc[i]/total
+            if planar && !band {
+                let du = sub(p[next*count+col],p[prev*count+col])
+                vertex(mut m,p[k],n[k],UV { u:distance/GRAIN,v:around,sign:1.0 },du)
+            } else {
+                let du = tangent(p,row*count,col,count)
+                let v = if band { distance/BOARD } else { turns*j.to_f64()/rows.to_f64() }
+                vertex(mut m,p[k],n[k],UV { u:around,v,sign:-1.0 },du)
+            }
+        }
+        if j > 0 { strip(mut m,start-count-1,count) }
+    }
+}

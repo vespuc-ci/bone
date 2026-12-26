@@ -1,0 +1,172 @@
+namespace bone
+
+priv struct Mesh { points: Vec<Point>, normals: Vec<Point>, indices: Vec<u32>, uv: Vec<UV>, tangents: Vec<Point>, material: u64 }
+priv const UP: Point = Point { x: 0.0, y: 1.0, z: 0.0 }
+priv const DIV: u64 = 16
+
+priv fn unit(v: Point) -> Point { mul(v, 1.0 / length(v)) }
+
+priv fn cubic(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point {
+    let s = 1.0 - t
+    add(add(mul(a, s*s*s), mul(b, 3.0*s*s*t)), add(mul(c, 3.0*s*t*t), mul(d, t*t*t)))
+}
+
+// A meridian control: scale*radial + offset*dir + UP*(y + wave*p.y), where
+// radial is the contour point flattened to XZ and dir is its unit vector.
+// Knots 0 and 12 sit on the axis (scale and offset zero), so the poles
+// stay poles for every contour point; knot 6 is the contour point itself.
+priv fn knot_at(k: Knot, radial: Point, dir: Point, py: f64) -> Point {
+    add(add(mul(radial, k.scale), mul(dir, k.offset)), mul(UP, k.y + k.wave*py))
+}
+
+priv fn section(p: Point, j: u64, curve: Meridian) -> Point {
+    let radial = Point { x: p.x, y: 0.0, z: p.z }
+    let dir = if length(radial) == 0.0 { Point { x: 0.0, y: 0.0, z: 0.0 } } else { unit(radial) }
+    let seg: u64 = if j >= 4*DIV { 3 } else { j/DIV }
+    let base = seg*3
+    let t = (j - seg*DIV).to_f64()/DIV.to_f64()
+    cubic(
+        knot_at(curve.knots[base], radial, dir, p.y),
+        knot_at(curve.knots[base+1], radial, dir, p.y),
+        knot_at(curve.knots[base+2], radial, dir, p.y),
+        knot_at(curve.knots[base+3], radial, dir, p.y),
+        t
+    )
+}
+
+priv fn tangent(v: Vec<Point>, base: u64, i: u64, count: u64) -> Point {
+    unit(sub(v[base+(i+1)%count], v[base+(i+count-1)%count]))
+}
+
+// Each strip follows the same winding, including both periodic joins.
+priv fn triangle(mut mesh: Mesh, a: u64, b: u64, c: u64) {
+    mesh.indices.push(a.to_u32())
+    mesh.indices.push(b.to_u32())
+    mesh.indices.push(c.to_u32())
+}
+
+priv fn exported(x: f64) -> f64 { (x * 0.001).to_f32().to_f64() }
+
+// Keep all placement in f64 mm. Check the actual f32 metre coordinates
+// after the last transform, before exposing them to the exporter.
+priv fn finish_mesh(mut mesh: Mesh, name: str) fails { Invalid } {
+    for p in mut mesh.points {
+        p.x = exported(p.x)
+        p.y = exported(p.y)
+        p.z = exported(p.z)
+    }
+    for i in 0..mesh.uv.len() {
+        let t = mesh.tangents[i]
+        if !std.f64.is_finite(length(t)) || std.f64.abs(dot(t,mesh.normals[i])) > 1.0e-6 {
+            fail Invalid { code: "E_TANGENT", message: "$name: invalid tangent at vertex $i" }
+        }
+    }
+    for i in 0..(mesh.indices.len()/3) {
+        let a = mesh.indices[3*i].to_u64()
+        let b = mesh.indices[3*i+1].to_u64()
+        let c = mesh.indices[3*i+2].to_u64()
+        let u = mesh.uv[a]
+        let v = mesh.uv[b]
+        let w = mesh.uv[c]
+        let det = (v.u-u.u)*(w.v-u.v)-(v.v-u.v)*(w.u-u.u)
+        if !std.f64.is_finite(det) || det*u.sign <= 0.0 || v.sign != u.sign || w.sign != u.sign {
+            fail Invalid { code: "E_UV", message: "$name: collapsed or flipped UV triangle: $a,$b,$c" }
+        }
+        let ab = sub(mesh.points[b], mesh.points[a])
+        let ac = sub(mesh.points[c], mesh.points[a])
+        let normal = cross(ab, ac)
+        let facing = dot(normal, add(mesh.normals[a], add(mesh.normals[b], mesh.normals[c])))
+        if !std.f64.is_finite(facing) || facing <= 0.0 || length(normal) < 1.0e-14 {
+            fail Invalid { code: "E_FACE", message: "$name: collapsed or flipped face after float32 conversion: $a,$b,$c" }
+        }
+    }
+}
+
+// Closed ring grid. A panel surface ends at two poles; a loop wraps in
+// both directions. panels selects the two-pole UV chart explicitly.
+priv fn loft(move pts: Vec<Point>, rows: u64, count: u64, looped: bool, axis: Point, across: Point, material: u64, band: bool, panels: bool) -> Mesh {
+    let normals: Vec<Point> = []
+    let end = rows*count
+    for j in 0..rows {
+        for i in 0..count {
+            let k = j*count+i
+            let prev = if j == 0 { if looped { end-count+i } else { end } } else { k-count }
+            let next = if j+1 == rows { if looped { i } else { end+1 } } else { k+count }
+            let along = add(unit(sub(pts[k], pts[prev])), unit(sub(pts[next], pts[k])))
+            normals.push(unit(cross(along, tangent(pts, j*count, i, count))))
+        }
+    }
+    if !looped { normals.push(mul(axis, -1.0)); normals.push(axis) }
+    // Shading normals are shared before introducing UV cuts.
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material }
+    unwrap(mut mesh, pts, normals, rows, count, axis, across, looped, band, panels)
+    mesh
+}
+
+// Small gathers fan out from the sewn corners and die out before the crown.
+// Tilt the folds up over the shoulder; keep the binding ring fixed.
+priv fn gather(p: Point, i: u64, j: u64) -> Point {
+    if j <= DIV || j == 2*DIV || j >= 3*DIV { return p }
+    let t = TAU*i.to_f64()/STEPS.to_f64()
+    let u = j.to_f64()/DIV.to_f64() - 2.0
+    let corner = std.f64.sin(2.0*t)
+    let tension = std.f64.pow(std.f64.abs(corner), 8.0)
+    let phase = t*37.0 + 1.6*std.f64.sin(9.0*t) + u*corner*2.8
+    let pleat = std.f64.pow(0.5 + 0.5*std.f64.cos(phase), 3.0)
+    let weight = std.f64.sin(TAU*0.5*u)
+    let amount = (0.24 - pleat)*(0.30 + 1.65*tension)*weight*weight
+    let dir = unit(Point { x: p.x, y: 0.0, z: p.z })
+    let rise = if u > 0.0 { u*2.3 } else { 0.0 }
+    add(p, mul(unit(add(dir, mul(UP, rise))), amount))
+}
+
+priv fn radial_mesh(points: Vec<Point>, curve: Meridian, folds: f64, mat: u64) -> Mesh {
+    let count = points.len()
+    let pts: Vec<Point> = []
+    for j in 1..(4*DIV) {
+        for i in 0..count {
+            let p = section(points[i], j, curve)
+            let folded = if folds == 0.0 { p } else if folds == 1.0 { gather(p, i, j) } else { add(p, mul(sub(gather(p, i, j), p), folds)) }
+            pts.push(folded)
+        }
+    }
+    pts.push(section(points[0], 0, curve))
+    pts.push(section(points[0], 4*DIV, curve))
+    loft(move pts, 4*DIV-1, count, false, UP, RIGHT, mat, false, true)
+}
+
+priv fn loop_mesh(points: Vec<Point>, radius: f64, offset: f64, mat: u64) -> Mesh fails { Invalid } {
+    let count = points.len()
+    if count < 3 {
+        fail Invalid { code: "E_RANGE", message: "loop_mesh: contour needs at least three points" }
+    }
+    if !std.f64.is_finite(radius) || radius <= 0.0 {
+        fail Invalid { code: "E_RADIUS", message: "loop_mesh: radius must be positive" }
+    }
+    if !std.f64.is_finite(offset) || offset < 0.0 || offset > 1.0 {
+        fail Invalid { code: "E_RANGE", message: "loop_mesh: offset $offset outside 0..1" }
+    }
+    for i in 0..count {
+        let a = sub(points[i], points[(i+count-1)%count])
+        let b = sub(points[(i+1)%count], points[i])
+        // The circumradius of each triple must clear the offset + tube radius.
+        if length(a)*length(b)*length(add(a,b)) <= 2.0*(1.0+offset)*radius*length(cross(a,b)) {
+            fail Invalid { code: "E_BEND", message: "loop_mesh: radius $radius mm too large at sample $i" }
+        }
+    }
+    let pts: Vec<Point> = []
+    let sides: u64 = 20
+    for j in 0..sides {
+        let angle = TAU*j.to_f64()/sides.to_f64()
+        for i in 0..count {
+            let t = tangent(points, 0, i, count)
+            let out = unit(cross(UP, t))
+            let up = cross(t, out)
+            // The tube centre sits offset*radius out from the contour; the
+            // circle around it may be partly buried in the surface it binds.
+            let delta = add(mul(out,offset+std.f64.cos(angle)),mul(up,std.f64.sin(angle)))
+            pts.push(add(points[i],mul(delta,radius)))
+        }
+    }
+    loft(move pts, sides, count, true, UP, RIGHT, mat, false, false)
+}

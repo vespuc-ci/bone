@@ -1,0 +1,6 @@
+Package {
+    name: "bone"
+    toolchain: "0.0.22"
+    entry: "bone.main"
+    caps: [.Fs, .Env, .Stdio]
+}

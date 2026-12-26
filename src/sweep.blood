@@ -1,0 +1,122 @@
+namespace bone
+
+priv const RIGHT: Point = Point { x: 1.0, y: 0.0, z: 0.0 }
+priv const FRONT: Point = Point { x: 0.0, y: 0.0, z: 1.0 }
+
+priv fn xyz(x: f64, y: f64, z: f64) -> Point { Point { x, y, z } }
+
+// Parallel section planes: shear is deliberate, so feet finish on the floor
+// and the ends of a raked post can still be cut horizontally.
+priv struct Sweep {
+    start: Point, finish: Point, axis: Point, across: Point,
+    width: f64, depth: f64, corner: f64,
+    edge_band: bool = false,
+    start_scale: f64 = 1.0, end_scale: f64 = 1.0,
+    bow: Point = Point { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv fn center(s: Sweep, t: f64) -> Point {
+    add(add(mul(s.start, 1.0-t), mul(s.finish, t)), mul(s.bow, 4.0*t*(1.0-t)))
+}
+
+// A convex rounded rectangle with four straight spans and sampled quarter arcs.
+priv fn ring(mut pts: Vec<Point>, s: Sweep, t: f64, inset: f64) {
+    let origin = center(s, t)
+    let vertical = cross(s.across, s.axis)
+    // Hold the end dimensions across both bevels.
+    let f = std.num.clamp((t-0.04)/0.92, 0.0, 1.0)
+    let blend = f*f*(3.0-2.0*f)
+    let scale = s.start_scale + (s.end_scale-s.start_scale)*blend
+    let rx = (s.width*0.5-s.corner)*scale
+    let ry = (s.depth*0.5-s.corner)*scale
+    let radius = s.corner*scale-inset
+    for quadrant in 0..4 {
+        let dx = if quadrant == 0 || quadrant == 3 { rx } else { -rx }
+        let dy = if quadrant < 2 { ry } else { -ry }
+        for i in 0..9 {
+            let a = TAU*0.25*(quadrant.to_f64()+i.to_f64()/8.0)
+            let x = dx + radius*std.f64.cos(a)
+            let y = dy + radius*std.f64.sin(a)
+            pts.push(add(origin, add(mul(s.across, x), mul(vertical, y))))
+        }
+    }
+}
+
+priv fn sweep(s: Sweep, mat: u64) -> Mesh fails { Invalid } {
+    let span = dot(sub(s.finish, s.start), s.axis)
+    let fillet = 0.78*s.corner*std.num.min(s.start_scale, s.end_scale)
+    if span <= 2.0*fillet || fillet <= 0.0 {
+        fail Invalid { code: "E_SECTION", message: "sweep: corner or end bevel does not fit" }
+    }
+    let pts: Vec<Point> = []
+    let margin = fillet/span
+    for j in 0..6 {
+        let a = TAU*0.25*j.to_f64()/5.0
+        ring(mut pts, s, margin*(1.0-std.f64.cos(a)), fillet*(1.0-std.f64.sin(a)))
+    }
+    for j in 1..32 {
+        ring(mut pts, s, margin+(1.0-2.0*margin)*j.to_f64()/32.0, 0.0)
+    }
+    for j in 0..6 {
+        let a = TAU*0.25*(5.0-j.to_f64())/5.0
+        ring(mut pts, s, 1.0-margin*(1.0-std.f64.cos(a)), fillet*(1.0-std.f64.sin(a)))
+    }
+    pts.push(s.start)
+    pts.push(s.finish)
+    loft(move pts, 43, 36, false, s.axis, s.across, mat, s.edge_band, false)
+}
+
+priv fn beam_shape(fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    if fields.len() != 6 && fields.len() != 8 && fields.len() != 9 && fields.len() != 10 && fields.len() != 11 {
+        fail problem(line, "beam start, end, axis, width, depth, corner[, scales[, bow[, roll[, band]]]]")
+    }
+    let start = point_ref(fields[0], vars, line)?
+    let finish = point_ref(fields[1], vars, line)?
+    let axis_name = fields[2].trim()
+    if axis_name != "x" && axis_name != "y" && axis_name != "z" {
+        fail problem(line, "beam axis must be x, y or z, got '$axis_name'")
+    }
+    let axis = if axis_name == "x" { RIGHT } else if axis_name == "y" { UP } else { FRONT }
+    let across = if axis_name == "x" { UP } else { RIGHT }
+    let width = quantity(fields[3], vars, 1, line)?
+    let depth = quantity(fields[4], vars, 1, line)?
+    let corner = quantity(fields[5], vars, 1, line)?
+    if width <= 0.0 || depth <= 0.0 || corner <= 0.0 {
+        fail problem(line, "beam width, depth and corner must be positive")
+    }
+    if 2.0*corner >= std.num.min(width, depth) {
+        fail problem(line, "beam corner $corner mm does not fit width $width mm or depth $depth mm")
+    }
+    let edge_band = false
+    let start_scale = 1.0
+    let end_scale = 1.0
+    let bow = xyz(0.0, 0.0, 0.0)
+    if fields.len() >= 8 {
+        start_scale = quantity(fields[6], vars, 0, line)?
+        end_scale = quantity(fields[7], vars, 0, line)?
+        if start_scale <= 0.0 || end_scale <= 0.0 {
+            fail problem(line, "beam startScale and endScale must be positive")
+        }
+    }
+    if fields.len() >= 9 {
+        bow = point_ref(fields[8], vars, line)?
+        if std.f64.abs(dot(bow, axis)) > 1.0e-9 {
+            fail problem(line, "beam bow must be perpendicular to axis $axis_name")
+        }
+    }
+    if fields.len() >= 10 {
+        let roll = quantity(fields[9], vars, 2, line)?
+        if roll != 0.0 { across = rotate_axis(across, axis, roll) }
+    }
+    if fields.len() >= 11 {
+        let band = fields[10].trim()
+        if band != "band" { fail problem(line, "beam expected literal band, got '$band'") }
+        edge_band = true
+    }
+    let s = Sweep {
+        start: start, finish: finish, axis: axis, across: across,
+        width: width, depth: depth, corner: corner,
+        edge_band: edge_band, start_scale: start_scale, end_scale: end_scale, bow: bow
+    }
+    Shape { mesh: sweep(s, mat)?, start: start, end: finish }
+}

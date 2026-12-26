@@ -1,0 +1,301 @@
+namespace bone
+
+// Exact Boolean kernel over axis-aligned blocks (06.3). Compressed cells
+// come from the sorted distinct block endpoints, so every cell lies wholly
+// inside or outside each block and is classified at its centre. Only
+// filled/empty cell boundaries are emitted, outward oriented, with flat
+// (split) normals and absolute planar UVs in the flat_box basis.
+
+priv struct Block { op: str, lo: Point, hi: Point }
+
+priv const GRID_MAX_CELLS: u64 = 32768
+priv const GRID_MAX_QUADS: u64 = 32768
+
+priv fn grid_in(boxes: Vec<Block>, k: u64, p: Point) -> bool {
+    let lo = boxes[k].lo
+    let hi = boxes[k].hi
+    p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z
+}
+
+priv fn grid_apply(op: str, before: bool, inside: bool) -> bool {
+    if op == "cut" { before && !inside } else if op == "intersect" { before && inside } else { before || inside }
+}
+
+priv fn grid_eval(boxes: Vec<Block>, p: Point) -> bool {
+    let r = false
+    for k in 0..boxes.len() { r = grid_apply(boxes[k].op,r,grid_in(boxes,k,p)) }
+    r
+}
+
+// A coincident plane cannot steal an existing face. Record the operation
+// that actually made this pair a boundary, including removal and recreation.
+priv fn grid_origin(boxes: Vec<Block>, cf: Point, ce: Point, has_e: bool) -> u64 fails { Invalid } {
+    let f = false
+    let e = false
+    let owner: u64 = 0
+    for k in 0..boxes.len() {
+        let existed = f && !e
+        f = grid_apply(boxes[k].op,f,grid_in(boxes,k,cf))
+        e = has_e && grid_apply(boxes[k].op,e,grid_in(boxes,k,ce))
+        if f && !e && !existed { owner = k }
+    }
+    if !f || e { fail Invalid { code:"E_GRID",message:"inconsistent grid boundary" } }
+    owner
+}
+
+// Collapse only arithmetic noise at coincident planes, before computing
+// the cell centres. Real sub-f32 geometry must still pass finish_mesh.
+priv fn grid_planes(mut values: Vec<f64>) -> Vec<f64> {
+    for i in 1..values.len() {
+        let key = values[i]
+        let j = i
+        while j > 0 && values[j-1] > key { values[j] = values[j-1]; j -= 1 }
+        values[j] = key
+    }
+    let result: Vec<f64> = []
+    for v in values {
+        let eps = 1.0e-12*std.num.max(1.0,std.f64.abs(v))
+        if result.is_empty() || v-result[result.len()-1] > eps { result.push(v) }
+    }
+    result
+}
+
+priv fn grid_pt(ax: u64, plane: f64, av: f64, bv: f64) -> Point {
+    if ax == 0 { Point { x: plane, y: av, z: bv } } else if ax == 1 { Point { x: bv, y: plane, z: av } } else { Point { x: av, y: bv, z: plane } }
+}
+
+priv fn grid_face(mut mesh: Mesh, mut prov: Vec<u64>, boxes: Vec<Block>, ax: u64, sign: f64, plane: f64, a_lo: f64, a_hi: f64, b_lo: f64, b_hi: f64, cf: Point, ce: Point, has_e: bool) fails { Invalid } {
+    if prov.len() >= GRID_MAX_QUADS {
+        fail Invalid { code: "E_GRID", message: "grid_boolean: emitted quads exceed 32768" }
+    }
+    let origin = grid_origin(boxes, cf, ce, has_e)?
+    let axes = [RIGHT, UP, FRONT]
+    let a_ax = (ax+1)%3
+    let b_ax = (ax+2)%3
+    let n = mul(axes[ax], sign)
+    let vdir = cross(n, axes[a_ax])
+    let b_pos = dot(vdir, axes[b_ax]) > 0.0
+    let k = mesh.points.len()
+    for j in 0..4 {
+        let av = if j%2 == 0 { a_lo } else { a_hi }
+        let bv = if (j < 2) == b_pos { b_lo } else { b_hi }
+        let p = grid_pt(ax, plane, av, bv)
+        geo_vertex(mut mesh, p, n, dot(p, axes[a_ax])/UV_SCALE, dot(p, vdir)/UV_SCALE, 1.0, axes[a_ax])
+    }
+    triangle(mut mesh, k, k+1, k+2)
+    triangle(mut mesh, k+1, k+3, k+2)
+    prov.push(origin)
+}
+
+priv fn grid_dist(a: u64, b: u64) -> u64 { if a > b { a-b } else { b-a } }
+
+// Face-connectivity of one phase among the cells incident to a vertex.
+priv fn grid_connected(cix: Vec<u64>, ciy: Vec<u64>, ciz: Vec<u64>, cfilled: Vec<bool>, want: bool) -> bool {
+    let cnt = cix.len()
+    let total: u64 = 0
+    for m in 0..cnt { if cfilled[m] == want { total += 1 } }
+    if total <= 1 { return true }
+    let seen: Vec<bool> = []
+    for m in 0..cnt { seen.push(false) }
+    for m in 0..cnt {
+        if cfilled[m] == want { seen[m] = true; break }
+    }
+    for pass in 0..8 {
+        for m in 0..cnt {
+            if !seen[m] && cfilled[m] == want {
+                for s in 0..cnt {
+                    let manhattan = grid_dist(cix[m], cix[s]) + grid_dist(ciy[m], ciy[s]) + grid_dist(ciz[m], ciz[s])
+                    if seen[s] && manhattan == 1 { seen[m] = true }
+                }
+            }
+        }
+    }
+    let reached: u64 = 0
+    for m in 0..cnt { if seen[m] { reached += 1 } }
+    reached == total
+}
+
+priv fn grid_checker(f1: bool, f2: bool, f3: bool, f4: bool) -> bool {
+    f1 == f4 && f2 == f3 && f1 != f2
+}
+
+priv fn grid_boolean(boxes: Vec<Block>, mat: u64) -> (Mesh, Vec<u64>) fails { Invalid } {
+    let n = boxes.len()
+    if n < 1 || n > 24 {
+        fail Invalid { code: "E_GRID", message: "grid_boolean: expected 1..24 blocks, got $n" }
+    }
+    if boxes[0].op != "stock" {
+        fail Invalid { code: "E_GRID", message: "grid_boolean: first block op must be stock" }
+    }
+    for k in 0..n {
+        let op = boxes[k].op
+        if k > 0 && op != "union" && op != "cut" && op != "intersect" {
+            fail Invalid { code: "E_GRID", message: "grid_boolean: block $k op must be union, cut or intersect" }
+        }
+        let lo = boxes[k].lo
+        let hi = boxes[k].hi
+        if !geo_fin(lo.x) || !geo_fin(lo.y) || !geo_fin(lo.z) || !geo_fin(hi.x) || !geo_fin(hi.y) || !geo_fin(hi.z) || !(hi.x > lo.x) || !(hi.y > lo.y) || !(hi.z > lo.z) {
+            fail Invalid { code: "E_GRID", message: "grid_boolean: block $k needs finite, strictly positive size" }
+        }
+    }
+    // Sorted distinct endpoints per axis (insertion sort; at most 48 values).
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let zs: Vec<f64> = []
+    for k in 0..n {
+        xs.push(boxes[k].lo.x)
+        xs.push(boxes[k].hi.x)
+        ys.push(boxes[k].lo.y)
+        ys.push(boxes[k].hi.y)
+        zs.push(boxes[k].lo.z)
+        zs.push(boxes[k].hi.z)
+    }
+    let ux = grid_planes(mut xs)
+    let uy = grid_planes(mut ys)
+    let uz = grid_planes(mut zs)
+    let nx = ux.len()-1
+    let ny = uy.len()-1
+    let nz = uz.len()-1
+    if nx*ny*nz > GRID_MAX_CELLS {
+        fail Invalid { code: "E_GRID", message: "grid_boolean: compressed cells $nx x $ny x $nz exceed 32768" }
+    }
+    // Index-based occupancy, evaluated at each cell centre.
+    let occ: Vec<bool> = []
+    let filled_count: u64 = 0
+    // x is contiguous: every neighbour lookup uses x + nx*(y + ny*z).
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let c = Point { x: (ux[ix]+ux[ix+1])*0.5, y: (uy[iy]+uy[iy+1])*0.5, z: (uz[iz]+uz[iz+1])*0.5 }
+                let f = grid_eval(boxes, c)
+                occ.push(f)
+                if f { filled_count += 1 }
+            }
+        }
+    }
+    if filled_count == 0 {
+        fail Invalid { code: "E_GRID", message: "grid_boolean: empty result" }
+    }
+    // Non-manifold contacts: at every grid vertex both phases among the
+    // incident cells must be face-connected.
+    for i in 0..=nx {
+        for j in 0..=ny {
+            for k in 0..=nz {
+                let cix: Vec<u64> = []
+                let ciy: Vec<u64> = []
+                let ciz: Vec<u64> = []
+                let cfilled: Vec<bool> = []
+                for t1 in 0..2 {
+                    if t1 == 0 && i == 0 { continue }
+                    if t1 == 1 && i == nx { continue }
+                    let ix = if t1 == 0 { i-1 } else { i }
+                    for t2 in 0..2 {
+                        if t2 == 0 && j == 0 { continue }
+                        if t2 == 1 && j == ny { continue }
+                        let iy = if t2 == 0 { j-1 } else { j }
+                        for t3 in 0..2 {
+                            if t3 == 0 && k == 0 { continue }
+                            if t3 == 1 && k == nz { continue }
+                            let iz = if t3 == 0 { k-1 } else { k }
+                            cix.push(ix)
+                            ciy.push(iy)
+                            ciz.push(iz)
+                            cfilled.push(occ[ix + nx*(iy + ny*iz)])
+                        }
+                    }
+                }
+                if !grid_connected(cix, ciy, ciz, cfilled, true) || !grid_connected(cix, ciy, ciz, cfilled, false) {
+                    fail Invalid { code: "E_GRID", message: "grid_boolean: non-manifold contact at vertex $i,$j,$k" }
+                }
+            }
+        }
+    }
+    // Checkerboards around edges (4 cells sharing an interior edge).
+    for ix in 0..nx {
+        for jv in 1..ny {
+            for kv in 1..nz {
+                let a = occ[ix + nx*((jv-1) + ny*(kv-1))]
+                let b = occ[ix + nx*((jv-1) + ny*kv)]
+                let c = occ[ix + nx*(jv + ny*(kv-1))]
+                let d = occ[ix + nx*(jv + ny*kv)]
+                if grid_checker(a, b, c, d) {
+                    fail Invalid { code: "E_GRID", message: "grid_boolean: checkerboard around x edge" }
+                }
+            }
+        }
+    }
+    for iy in 0..ny {
+        for iv in 1..nx {
+            for kv in 1..nz {
+                let a = occ[(iv-1) + nx*(iy + ny*(kv-1))]
+                let b = occ[iv + nx*(iy + ny*(kv-1))]
+                let c = occ[(iv-1) + nx*(iy + ny*kv)]
+                let d = occ[iv + nx*(iy + ny*kv)]
+                if grid_checker(a, b, c, d) {
+                    fail Invalid { code: "E_GRID", message: "grid_boolean: checkerboard around y edge" }
+                }
+            }
+        }
+    }
+    for iz in 0..nz {
+        for iv in 1..nx {
+            for jv in 1..ny {
+                let a = occ[(iv-1) + nx*((jv-1) + ny*iz)]
+                let b = occ[iv + nx*((jv-1) + ny*iz)]
+                let c = occ[(iv-1) + nx*(jv + ny*iz)]
+                let d = occ[iv + nx*(jv + ny*iz)]
+                if grid_checker(a, b, c, d) {
+                    fail Invalid { code: "E_GRID", message: "grid_boolean: checkerboard around z edge" }
+                }
+            }
+        }
+    }
+    // Emit boundary quads only, outward oriented (into holes included).
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    let prov: Vec<u64> = []
+    for ix in 0..nx {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                if !occ[ix + nx*(iy + ny*iz)] { continue }
+                let cf = Point { x: (ux[ix]+ux[ix+1])*0.5, y: (uy[iy]+uy[iy+1])*0.5, z: (uz[iz]+uz[iz+1])*0.5 }
+                if ix == 0 {
+                    grid_face(mut mesh, mut prov, boxes, 0, -1.0, ux[0], uy[iy], uy[iy+1], uz[iz], uz[iz+1], cf, cf, false)?
+                } else if !occ[(ix-1) + nx*(iy + ny*iz)] {
+                    let ce = Point { x: (ux[ix-1]+ux[ix])*0.5, y: cf.y, z: cf.z }
+                    grid_face(mut mesh, mut prov, boxes, 0, -1.0, ux[ix], uy[iy], uy[iy+1], uz[iz], uz[iz+1], cf, ce, true)?
+                }
+                if ix+1 == nx {
+                    grid_face(mut mesh, mut prov, boxes, 0, 1.0, ux[nx], uy[iy], uy[iy+1], uz[iz], uz[iz+1], cf, cf, false)?
+                } else if !occ[(ix+1) + nx*(iy + ny*iz)] {
+                    let ce = Point { x: (ux[ix+1]+ux[ix+2])*0.5, y: cf.y, z: cf.z }
+                    grid_face(mut mesh, mut prov, boxes, 0, 1.0, ux[ix+1], uy[iy], uy[iy+1], uz[iz], uz[iz+1], cf, ce, true)?
+                }
+                if iy == 0 {
+                    grid_face(mut mesh, mut prov, boxes, 1, -1.0, uy[0], uz[iz], uz[iz+1], ux[ix], ux[ix+1], cf, cf, false)?
+                } else if !occ[ix + nx*((iy-1) + ny*iz)] {
+                    let ce = Point { x: cf.x, y: (uy[iy-1]+uy[iy])*0.5, z: cf.z }
+                    grid_face(mut mesh, mut prov, boxes, 1, -1.0, uy[iy], uz[iz], uz[iz+1], ux[ix], ux[ix+1], cf, ce, true)?
+                }
+                if iy+1 == ny {
+                    grid_face(mut mesh, mut prov, boxes, 1, 1.0, uy[ny], uz[iz], uz[iz+1], ux[ix], ux[ix+1], cf, cf, false)?
+                } else if !occ[ix + nx*((iy+1) + ny*iz)] {
+                    let ce = Point { x: cf.x, y: (uy[iy+1]+uy[iy+2])*0.5, z: cf.z }
+                    grid_face(mut mesh, mut prov, boxes, 1, 1.0, uy[iy+1], uz[iz], uz[iz+1], ux[ix], ux[ix+1], cf, ce, true)?
+                }
+                if iz == 0 {
+                    grid_face(mut mesh, mut prov, boxes, 2, -1.0, uz[0], ux[ix], ux[ix+1], uy[iy], uy[iy+1], cf, cf, false)?
+                } else if !occ[ix + nx*(iy + ny*(iz-1))] {
+                    let ce = Point { x: cf.x, y: cf.y, z: (uz[iz-1]+uz[iz])*0.5 }
+                    grid_face(mut mesh, mut prov, boxes, 2, -1.0, uz[iz], ux[ix], ux[ix+1], uy[iy], uy[iy+1], cf, ce, true)?
+                }
+                if iz+1 == nz {
+                    grid_face(mut mesh, mut prov, boxes, 2, 1.0, uz[nz], ux[ix], ux[ix+1], uy[iy], uy[iy+1], cf, cf, false)?
+                } else if !occ[ix + nx*(iy + ny*(iz+1))] {
+                    let ce = Point { x: cf.x, y: cf.y, z: (uz[iz+1]+uz[iz+2])*0.5 }
+                    grid_face(mut mesh, mut prov, boxes, 2, 1.0, uz[iz+1], ux[ix], ux[ix+1], uy[iy], uy[iy+1], cf, ce, true)?
+                }
+            }
+        }
+    }
+    (mesh, prov)
+}

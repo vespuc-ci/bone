@@ -1,0 +1,131 @@
+namespace bone
+
+// Tile spans in local millimetres. Wood fibres follow +U.
+priv const CLOTH: f64 = 32.0
+priv const GRAIN: f64 = 480.0
+priv const BOARD: f64 = 96.0
+
+@derive(Copy)
+priv struct Sample { dye: Point, height: f64, rough: f64 }
+
+priv fn jitter(k: u64) -> f64 {
+    (std.rand.splitmix_word(4813, k)%65536).to_f64()/65536.0 - 0.5
+}
+
+// Alternating over/under, with slight variations tied to the yarn, not the pixel.
+priv fn linen(u: f64, v: f64) -> Sample {
+    let x = 32.0*u + 0.036*std.f64.sin(TAU*(3.0*v+u))
+    let y = 32.0*v + 0.043*std.f64.cos(TAU*(2.0*u-v))
+    let i = std.f64.floor(x+32.0).to_u64()%32
+    let j = std.f64.floor(y+32.0).to_u64()%32
+    let a = std.f64.abs(std.f64.sin(TAU*0.5*x))
+    let b = std.f64.abs(std.f64.sin(TAU*0.5*y))
+    let warp = (i+j)%2 == 0
+    let top = if warp { a } else { b }
+    let under = if warp { b } else { a }
+    let h = std.f64.max(top*(0.74+0.26*under), 0.46*under)
+    let strand = if warp { jitter(i) } else { jitter(j+32) }
+    let fleck = jitter(64+32*i+j)
+    let tone = 0.48 + 0.56*h + 0.088*strand + 0.22*fleck
+    Sample { dye: mul(xyz(0.76,0.62,0.45),tone), height: 0.146*h, rough: 0.96-0.14*h }
+}
+
+// Periodic smooth noise: sparse across the length, dense across the grain.
+priv fn noise(x: f64, y: f64, nx: u64, ny: u64) -> f64 {
+    let u = (x+2.0)*nx.to_f64()
+    let v = (y+2.0)*ny.to_f64()
+    let i = std.f64.floor(u).to_u64()%nx
+    let j = std.f64.floor(v).to_u64()%ny
+    let a = u-std.f64.floor(u)
+    let b = v-std.f64.floor(v)
+    let f = a*a*(3.0-2.0*a)
+    let g = b*b*(3.0-2.0*b)
+    let k = (i+1)%nx
+    let l = (j+1)%ny
+    let seed = nx*ny
+    let lo = jitter(seed+j*nx+i)*(1.0-f)+jitter(seed+j*nx+k)*f
+    let hi = jitter(seed+l*nx+i)*(1.0-f)+jitter(seed+l*nx+k)*f
+    lo*(1.0-g)+hi*g
+}
+
+priv fn walnut(u: f64, v: f64) -> Sample {
+    let y = v+0.053*noise(u,v,3,4)+0.014*noise(u,v,7,9)+0.003*noise(u,v,14,23)
+    let rings = 11.0*y+0.78*noise(u,y,3,8)
+    let late = 0.5+0.5*std.f64.cos(TAU*rings)
+    let fibre = noise(u,y,7,123)
+    let pore = noise(u,y,57,154)
+    let tone = 0.95-0.29*late*late*late+0.32*fibre+0.24*noise(u,y,5,33)+0.22*pore+0.30*noise(u,y,3,6)
+    Sample { dye: mul(xyz(0.24,0.087,0.034), tone), height: 0.072*fibre+0.066*pore-0.038*late, rough: 0.435+0.053*late-0.10*pore }
+}
+
+priv fn quantize(x: f64) -> u8 {
+    (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+priv fn srgb(x: f64) -> u8 {
+    if x <= 0.0031308 { quantize(12.92 * x) }
+    else { quantize(1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055) }
+}
+
+priv struct Maps { color: std.bytes.Bytes, normal: std.bytes.Bytes, surface: std.bytes.Bytes }
+
+// Green stores the sampled roughness; blue leaves metallicFactor unchanged.
+priv fn surface_maps(wood: bool, simple: bool, neutral: bool) -> Maps {
+    let n: u64 = if wood { 512 } else { 256 }
+    let size = n.to_f64()
+    let color = std.bytes.Bytes.new()
+    let normal = std.bytes.Bytes.new()
+    let surface = std.bytes.Bytes.new()
+    let heights: Vec<f64> = Vec.with_capacity(n*n)
+    for y in 0..n {
+        color.push_byte(0)
+        surface.push_byte(0)
+        for x in 0..n {
+            let rgb = xyz(0.0,0.0,0.0)
+            let height = 0.0
+            let rough = 0.0
+            for k in 0..4 {
+                let u = (x.to_f64()+0.25+0.5*(k%2).to_f64())/size
+                let v = (y.to_f64()+0.25+0.5*(k/2).to_f64())/size
+                let sample = if wood { walnut(u,v) } else { linen(u,v) }
+                rgb = add(rgb, mul(sample.dye,0.25))
+                height += sample.height*0.25
+                rough += sample.rough*0.25
+            }
+            if neutral {
+                // The paint supplies the hue.
+                let value = rgb.x/(if wood { 0.30 } else { 0.85 })
+                let tone = if simple { 0.7+0.25*value } else { value }
+                rgb = xyz(tone,tone,tone)
+            }
+            if simple && !neutral {
+                // Subdued surface detail, with a separate dye for the stylized palette.
+                let dye = if wood { xyz(0.27,0.097,0.051) } else { xyz(0.075,0.366,0.308) }
+                let mean = if wood { 0.22 } else { 0.63 }
+                rgb = mul(dye,0.84+0.16*rgb.x/mean)
+            }
+            if simple { height *= 0.14; rough = 0.55+0.24*rough }
+            heights.push(height)
+            color.push_byte(srgb(rgb.x))
+            color.push_byte(srgb(rgb.y))
+            color.push_byte(srgb(rgb.z))
+            surface.push_byte(0)
+            surface.push_byte(quantize(rough))
+            surface.push_byte(255)
+        }
+    }
+    let dx = if wood { GRAIN } else { CLOTH }
+    let dy = if wood { BOARD } else { CLOTH }
+    for y in 0..n {
+        normal.push_byte(0)
+        for x in 0..n {
+            let du = heights[n*y+(x+n-1)%n]-heights[n*y+(x+1)%n]
+            let dv = heights[n*((y+n-1)%n)+x]-heights[n*((y+1)%n)+x]
+            let t = unit(xyz(du*size/(2.0*dx),dv*size/(2.0*dy),1.0))
+            normal.push_byte(quantize(0.5+0.5*t.x))
+            normal.push_byte(quantize(0.5+0.5*t.y))
+            normal.push_byte(quantize(0.5+0.5*t.z))
+        }
+    }
+    Maps { color: png(n,color.view_of()), normal: png(n,normal.view_of()), surface: png(n,surface.view_of()) }
+}

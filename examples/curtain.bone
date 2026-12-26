@@ -1,0 +1,36 @@
+model Arcade
+# Cut width, occupied span and length are independent. -1 left / 0 center / 1 right.
+param cloth = 300cm
+param span = 200cm
+param height = 240cm
+param side = 0
+param count = 12
+param seed = 41
+param variation = 0.94
+style A variation = 0.36
+param edge = 64mm
+param hole = 18mm
+param wire = 3.5mm
+style A wire = 5mm
+param rod = 11mm
+param track = 272cm
+range count = 6, 12
+range span = 100cm, 250cm
+range side = -1, 1
+range height = 150cm, 340cm
+range cloth = span+count*hole*2.2, 420cm
+param pitch = span/count
+param shift = side*(250cm-span)/2
+param eyeLevel = height-edge
+param axis = eyeLevel+hole-wire-rod
+paint clothGray = 0.48,0.48,0.48,0,0.8
+paint hardware = 0.48,0.48,0.48,0,0.8
+# Pierced folds: upper eyelet edge rests on the rod. Contour is in XZ before rotation.
+part panel clothGray = pleat cloth,height,span,count,edge,hole,variation,seed | offset shift,0mm,0mm
+contour rim = 2*hole,2*hole,2,0mm,0mm
+part eyelet hardware = loop rim,wire,0 | rotate 0deg,0deg,90deg | offset shift-span/2+(i+0.5)*pitch,eyeLevel,0mm | repeat count
+part rail hardware = cylinder rod,track,1mm | at -track/2,axis,0mm | rotate 0deg,0deg,-90deg
+part collar hardware = cylinder 16mm,20mm,2mm | at track/2-8mm,axis,0mm | rotate 0deg,0deg,-90deg | mirror x
+part finial hardware = sphere 23mm | at track/2+8mm,axis,0mm | rotate 0deg,0deg,-90deg | mirror x
+part support hardware = cylinder 7mm,195mm,1mm | at track/2-46mm,axis,-9mm | rotate -90deg,0deg,0deg | mirror x
+part mount hardware = cylinder 29mm,9mm,2mm | at support.end | rotate -90deg,0deg,0deg | mirror x

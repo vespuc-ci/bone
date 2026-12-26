@@ -1,0 +1,130 @@
+namespace bone
+
+// A corrugated sheet with an optional perforated selvage. The section is
+// linear in depth; solve depth against the sampled, not projected, length.
+priv const HALF_WAVE: u64 = 24
+priv const EYE: u64 = 4
+
+priv fn ease(t: f64) -> f64 {
+    let a = unit01(t)
+    a*a*(3.0-2.0*a)
+}
+
+priv fn wave_row(mut net: Net, y: f64, h: f64, width: f64, spread: f64, waves: u64, edge: f64, hole: f64, flare: f64, seed: u64, hem: f64, line: u64) fails { Invalid } {
+    let down = 1.0-std.num.max(y,edge*0.04)/h
+    let release = ease((down-(edge+hole)/h)*3.2)
+    let foot = ease((down-0.80)/0.20)
+    let pitch = spread/waves.to_f64()
+    let phase = (std.rand.splitmix_word(seed,1)%1000000).to_f64()*0.000001*TAU
+    let points: Vec<Point> = []
+    let coeff: Vec<f64> = []
+    for i in 0..net.cols {
+        let j = std.num.min(i/(2*HALF_WAVE),waves-1)
+        let f = j.to_f64()
+        let sign = if j%2 == 0 { 1.0 } else { -1.0 }
+        let local = (i-2*j*HALF_WAVE).to_f64()-HALF_WAVE.to_f64()
+        let side = if local < 0.0 { -1.0 } else { 1.0 }
+        let r = std.f64.abs(local)
+        let u = r/HALF_WAVE.to_f64()
+        let a = if hole == 0.0 { u } else { unit01((r-EYE.to_f64())/(HALF_WAVE-EYE).to_f64()) }
+        let base = f+0.5
+        let bias = std.f64.sin(phase+2.73*f+3.4*down)
+        let bend = std.f64.sin(phase+f*1.71+down*4.7)
+        let top = a*a*(2.0-a)
+        let floor = u+(1.0-u)*u*(0.26*flare*bias-0.38+0.12*side*bend)
+        let offset = 0.5*side*(top+(floor-top)*release)
+        let t = (base+side*u*0.5)/waves.to_f64()
+        let drift = std.f64.sin(phase+9.0*t+down*3.6+0.65*foot)
+        let slide = release*flare*((0.11*bias+0.06*foot*bend)*(1.0-u*u)+0.26*drift*std.f64.sin(TAU*0.5*t))
+        let x = pitch*(base+offset+slide)-spread*0.5
+        let sag = edge*0.24*ease(a)*(1.0-release)
+        let rz = hole*std.num.min(1.0,r/EYE.to_f64())
+        let v = std.f64.sin(0.25*TAU*u)
+        let arc = std.f64.sin(0.25*TAU*a)
+        let flutter = release*flare*std.f64.sin(TAU*u)*u*(1.0-u)*(1.0-u)*(0.73*bend+foot*bias)
+        let z = side*sign*rz*(1.0-arc)*(1.0-release)
+        let depthDrift = release*flare*(0.31*drift+foot*0.38*std.f64.cos(22.0*t+phase))
+        let shape = sign*side*(arc+(v-arc)*release+flutter)+depthDrift
+        points.push(xyz(x,y-sag,z))
+        coeff.push(shape)
+    }
+    let low = hole*(1.0-release)
+    let high = width/waves.to_f64()
+    // Check both bounds before bisection. A tightly constrained edge can
+    // require more cloth than the horizontal span alone would suggest.
+    for step in 0..34 {
+        let depth = if step == 0 { low } else if step == 1 { high } else { (low+high)*0.5 }
+        let total = 0.0
+        for k in 1..net.cols {
+            let d = sub(points[k],points[k-1])
+            d.z += depth*(coeff[k]-coeff[k-1])
+            total += length(d)
+        }
+        if (step == 0 && total > width) || (step == 1 && total < width) { fail problem(line,"pleat: cannot fit requested fabric width at height $y mm") }
+        if step >= 2 {
+            if total < width { low = depth } else { high = depth }
+        }
+    }
+    for i in 0..net.cols {
+        points[i].z += coeff[i]*high
+    }
+    // Cut after solving: measuring a detour around each hole would pinch
+    // the full width of the sheet at the hardware line.
+    let dy = y-(h-edge)
+    if hole > 0.0 && std.f64.abs(dy) <= hole+1.0e-7 {
+        for j in 0..waves {
+            let center = (2*j+1)*HALF_WAVE
+            for k in 0..=(2*EYE) {
+                let i = center-EYE+k
+                if k > 0 && k < 2*EYE && std.f64.abs(dy) < hole-1.0e-7 { net.holes.insert(net.pts.len()+i); continue }
+                let z = points[i].z
+                let scale = hole/std.f64.sqrt(z*z+dy*dy)
+                points[i].z = z*scale
+                points[i].y = h-edge+dy*scale
+            }
+        }
+    }
+    // Roll the edge in the local normal plane. Bound the offset by the
+    // shorter adjacent chord so tight folds cannot reverse the return.
+    for i in 0..net.cols {
+        let a = points[if i == 0 { 0 } else { i-1 }]
+        let b = points[std.num.min(i+1,net.cols-1)]
+        let out = unit(cross(sub(b,a),UP))
+        let d = if i == 0 || i+1 == net.cols { length(sub(b,a)) } else { std.num.min(length(sub(b,points[i])),length(sub(points[i],a))) }
+        net.pts.push(add(points[i],mul(out,hem*std.num.min(1.0,0.4*d/(0.045*edge)))))
+    }
+    net.rows += 1
+}
+
+priv fn pleat_grid(args: str, vars: Vec<Binding>, used: u64, line: u64) -> Net fails { Invalid } {
+    let f = args.split(",")
+    if f.len() != 8 { fail problem(line,"pleat width, height, spread, halfWaves, edge, holeRadius, variation, seed") }
+    let width = quantity(f[0],vars,1,line)?
+    let h = quantity(f[1],vars,1,line)?
+    let spread = quantity(f[2],vars,1,line)?
+    let waves = whole(f[3],vars,2,32,line)?
+    let edge = quantity(f[4],vars,1,line)?
+    let hole = quantity(f[5],vars,1,line)?
+    let flare = quantity(f[6],vars,0,line)?
+    let seed = whole(f[7],vars,0,1000000,line)?
+    if spread <= 0.0 || spread > width*0.95 || width-spread <= 2.1*hole*waves.to_f64() || hole < 0.0 || edge <= hole || h < 4.0*edge || flare < 0.0 || flare > 1.0 {
+        fail problem(line,"invalid pleat dimensions: check spread, free fabric per wave, edge margin and variation 0..1")
+    }
+    let net = Net { pts:[],cols:waves*2*HALF_WAVE+1,rows:0,closed:false }
+    if used+net.cols*160 > 1500000 { fail problem(line,"pleat exceeds vertex budget") }
+    let rows: Vec<f64> = []
+    // Extra cross sections roll the lower edge back and recess the seam.
+    let hem: Vec<f64> = [-0.045,-0.021,0.0,0.018,0.015,-0.011,0.0]
+    let band: Vec<f64> = [0.036,0.006,0.0,0.022,0.87,0.9,0.94]
+    for t in band { rows.push(edge*t) }
+    for j in 0..=112 { rows.push(edge+(h-2.0*edge-hole)*j.to_f64()/112.0) }
+    if hole > 0.0 {
+        for j in 1..=(2*EYE) { rows.push(h-edge-hole+hole*j.to_f64()/EYE.to_f64()) }
+    }
+    for j in 1..=6 { rows.push(h-edge+hole+(edge-hole)*j.to_f64()/6.0) }
+    for k in 0..rows.len() {
+        let delta = if k < hem.len() { hem[k]*edge } else { 0.0 }
+        wave_row(mut net,rows[k],h,width,spread,waves,edge,hole,flare,seed,delta,line)?
+    }
+    net
+}

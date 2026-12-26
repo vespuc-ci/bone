@@ -1,0 +1,140 @@
+namespace bone
+
+// Sampled formed solid: a rounded-rectangle (or circular) section swept
+// along a circular-arc spine, tapering uniformly from scale 1 to `scale`,
+// twisting about the local up axis and bending toward +X for positive
+// bend. Section offsets are twisted about UP by twist*t degrees, then
+// rotated about FRONT by -bend*t degrees onto the spine frame; the spine
+// centre follows the arc of length h in the XY plane. Both end caps lie
+// in their rotated section planes.
+
+// Spine centre at parameter t, where a is the bend in radians. The
+// straight case (a == 0) is the limit (0, h*t, 0); 1-cos is written via
+// 2*sin(phi/2)^2 so small bends keep accuracy.
+priv fn formed_center(h: f64, a: f64, t: f64) -> Point {
+    if std.f64.abs(a) < 1.0e-12 { return xyz(0.0, h*t, 0.0) }
+    let phi = a*t
+    let s = std.f64.sin(phi*0.5)
+    xyz(h*2.0*s*s/a, h*std.f64.sin(phi)/a, 0.0)
+}
+
+priv fn formed(w: f64, h: f64, d: f64, corner: f64, scale: f64, bend: f64, twist: f64, mat: u64) -> Shape fails { Invalid } {
+    if !geo_fin(w) || !geo_fin(h) || !geo_fin(d) || !geo_fin(corner) || !geo_fin(scale) || !geo_fin(bend) || !geo_fin(twist) {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: dimensions and deformation must be finite" }
+    }
+    if w <= 0.0 || h <= 0.0 || d <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: width, height and depth must be positive" }
+    }
+    if scale < 0.1 || scale > 5.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: scale $scale must be within 0.1..5" }
+    }
+    if bend < -180.0 || bend > 180.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: bend $bend degrees must be within +/-180" }
+    }
+    if twist < -360.0 || twist > 360.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: twist $twist degrees must be within +/-360" }
+    }
+    let circle = w == d && 2.0*corner == w
+    if !circle && (corner <= 0.0 || 2.0*corner >= std.num.min(w, d)) {
+        fail Invalid { code: "E_GEOMETRY", message: "formed: corner $corner mm must be positive and below half the smaller side, or half the width and depth for a circle" }
+    }
+    // Section profile in the XZ plane (x across, z along), counter-clockwise
+    // seen in (x,z) so cross(spine, perimeter tangent) points outward.
+    let profile: Vec<Point> = []
+    if circle {
+        let r = w*0.5
+        let seg: u64 = 48
+        for i in 0..seg {
+            let a = TAU*i.to_f64()/seg.to_f64()
+            profile.push(xyz(r*std.f64.cos(a), 0.0, r*std.f64.sin(a)))
+        }
+    } else {
+        profile = geo_box_outline(w*0.5, d*0.5, corner)
+    }
+    let cols = profile.len()
+    // Bend foldover: the section point nearest the bend axis must stay off
+    // it. Its pre-bend radial coordinate is lx*cos(th)+lz*sin(th) at twist
+    // angle th; the exact support of the section along that direction,
+    // times the local taper, must stay below the bend radius h/|a|.
+    if bend != 0.0 {
+        let bend_radius = h/std.f64.abs(bend*TAU/360.0)
+        let twist_rad = twist*TAU/360.0
+        let checks: u64 = 720
+        for k in 0..=checks {
+            let t = k.to_f64()/checks.to_f64()
+            let local_scale = 1.0+(scale-1.0)*t
+            let support = if circle {
+                w*0.5
+            } else {
+                let th = twist_rad*t
+                (w*0.5-corner)*std.f64.abs(std.f64.cos(th))+(d*0.5-corner)*std.f64.abs(std.f64.sin(th))+corner
+            }
+            if local_scale*support >= bend_radius {
+                fail Invalid { code: "E_GEOMETRY", message: "formed: bend $bend degrees folds over at t=$t; section reaches the bend centre" }
+            }
+        }
+    }
+    // Per-row spine frames: twist about UP, then bend about FRONT.
+    let strips: u64 = 64
+    let rows = strips+1
+    let bend_rad = bend*TAU/360.0
+    let centers: Vec<Point> = []
+    let e1s: Vec<Point> = []
+    let e2s: Vec<Point> = []
+    let spines: Vec<Point> = []
+    let scales: Vec<f64> = []
+    for j in 0..rows {
+        let t = j.to_f64()/strips.to_f64()
+        centers.push(formed_center(h, bend_rad, t))
+        let r1 = rotate_axis(RIGHT, UP, twist*t)
+        let f1 = rotate_axis(FRONT, UP, twist*t)
+        e1s.push(rotate_axis(r1, FRONT, -bend*t))
+        e2s.push(rotate_axis(f1, FRONT, -bend*t))
+        spines.push(rotate_axis(UP, FRONT, -bend*t))
+        scales.push(1.0+(scale-1.0)*t)
+    }
+    let grid: Vec<Point> = []
+    for j in 0..rows {
+        for i in 0..cols {
+            let lp = profile[i]
+            let off = add(mul(e1s[j], lp.x), mul(e2s[j], lp.z))
+            grid.push(add(centers[j], mul(off, scales[j])))
+        }
+    }
+    let arc: Vec<f64> = [0.0]
+    let distance: Vec<f64> = []
+    for i in 0..cols {
+        distance.push(0.0)
+        arc.push(arc[i]+length(sub(profile[(i+1)%cols], profile[i])))
+    }
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    for j in 0..rows {
+        let jlo = if j == 0 { 0 } else { j-1 }
+        let jhi = if j+1 == rows { rows-1 } else { j+1 }
+        for i in 0..=cols {
+            let c = i%cols
+            let along = sub(grid[jhi*cols+c], grid[jlo*cols+c])
+            let around = sub(grid[j*cols+(c+1)%cols], grid[j*cols+(c+cols-1)%cols])
+            let n = unit(cross(along, around))
+            // Measure each column independently; inner and outer bends have
+            // different lengths. The seam reuses column zero's distance.
+            if j > 0 && i < cols { distance[c] += length(sub(grid[j*cols+c],grid[jlo*cols+c])) }
+            let across = arc[i]-arc[cols]*0.5
+            let drift = across*(scales[jhi]-scales[jlo])/scales[j]
+            let du = sub(along,mul(unit(around),drift))
+            geo_vertex(mut mesh, grid[j*cols+c], n, distance[c]/UV_SCALE, across*scales[j]/UV_SCALE, 1.0, du)
+        }
+    }
+    for j in 1..rows { strip(mut mesh, (j-1)*(cols+1), cols) }
+    let rim0: Vec<Point> = []
+    let rim1: Vec<Point> = []
+    for i in 0..cols {
+        rim0.push(grid[i])
+        rim1.push(grid[(rows-1)*cols+i])
+    }
+    // Cap axes (e2, e1) satisfy cross(e2, e1) == spine, which geo_cap_frame
+    // needs for outward winding and positive UV determinants at both ends.
+    geo_cap_frame(mut mesh, centers[0], rim0, e2s[0], e1s[0], mul(spines[0], -1.0), true)
+    geo_cap_frame(mut mesh, centers[rows-1], rim1, e2s[rows-1], e1s[rows-1], spines[rows-1], false)
+    Shape { mesh: mesh, start: centers[0], end: centers[rows-1] }
+}

@@ -1,0 +1,16 @@
+model Flask
+# A second object family, authored against the same binary.
+param height = 19cm
+param width = 38mm
+param taper = 0.84
+style A taper = 0.94
+paint porcelain = 0.72, 0.26, 0.13, 0, 0.29
+paint seal = 0.07, 0.04, 0.03, 0, 0.63
+paint wood walnut = 0.38, 0.15, 0.065, 0, 1
+profile heel = width - 4mm
+profile barrel = width
+profile shoulder = width * taper
+profile neck = 18mm
+part body porcelain = loft heel:0mm, barrel:5mm, barrel:height*0.68, shoulder:height*0.78, neck:height*0.93, neck:height
+part gasket seal = cylinder 19mm, 4mm | at body.end
+part lid wood = cylinder 21mm, 26mm, 3mm | at gasket.end

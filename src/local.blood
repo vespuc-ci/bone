@@ -1,0 +1,77 @@
+namespace bone
+
+// The support is measured on the undeformed surface, so earlier strokes
+// cannot drag later ones into a different patch. Movement is cumulative.
+priv struct Stroke {
+    op: str, center: Point, axis: Point, direction: Point, radius: f64, falloff: f64,
+    strength: f64, span: f64 = 0.0, phase: f64 = 0.0
+}
+
+priv fn whole(s: str, vars: Vec<Binding>, low: u64, high: u64, line: u64) -> u64 fails { Invalid } {
+    let x = quantity(s,vars,0,line)?
+    if x < low.to_f64() || x > high.to_f64() || x != std.f64.round(x) {
+        fail problem(line,"expected an integer $low..$high, got $s")
+    }
+    x.to_u64()
+}
+
+priv fn stroke(text: str, vars: Vec<Binding>, line: u64) -> Stroke fails { Invalid } {
+    let (op,body) = command(text)
+    let fields = body.split(",")
+    let trace = op == "fold" || op == "gather"
+    let known: Vec<str> = ["inflate","dent","pinch","stretch","flatten","twist","bend","fold","gather"]
+    let count: u64 = if op == "gather" { 7 } else if trace || op == "bend" { 6 } else { 5 }
+    if !known.contains(op) || fields.len() != count {
+        fail problem(line,"expected a local operation: center, axis, radius, strength, falloff[, end[, seed]]")
+    }
+    let center = point_ref(fields[0],vars,line)?
+    let axis = point_ref(fields[1],vars,line)?
+    let end = if count > 5 { point_ref(fields[5],vars,line)? } else { add(center,axis) }
+    let radius = quantity(fields[2],vars,1,line)?
+    let kind: u64 = if op == "bend" || op == "twist" { 2 } else if op == "pinch" || op == "flatten" { 0 } else { 1 }
+    let strength = quantity(fields[3],vars,kind,line)?
+    let falloff = quantity(fields[4],vars,0,line)?
+
+    let span = length(sub(end,center))
+    if radius <= 0.0 || falloff < 1.0 || falloff > 12.0 || length(axis) < 1.0e-9 || span < 1.0e-9 {
+        fail problem(line,"$op needs positive radius, distinct anchors, nonzero axis and falloff 1..12")
+    }
+    if kind == 0 && (strength < 0.0 || strength > 1.0) { fail problem(line,"$op strength must be in 0..1") }
+    let phase = 0.0
+    if op == "gather" {
+        let seed = whole(fields[6],vars,0,1000000,line)?
+        phase = TAU*(std.rand.splitmix_word(seed,0)%1000000).to_f64()/1000000.0
+    }
+    Stroke { op:op.clone(), center, axis:unit(axis), radius, strength, falloff,
+        span:if trace { span } else { 0.0 }, phase, direction:unit(sub(end,center)) }
+}
+
+priv fn sculpt(rest: Point, p: Point, s: Stroke) -> Point {
+    if s.strength == 0.0 { return p }
+    let d = sub(rest,s.center)
+    let along = dot(d,s.direction)
+    let t = if s.span > 0.0 { std.num.clamp(along/s.span,0.0,1.0) } else { 0.0 }
+    let radial = sub(d,mul(s.direction,t*s.span))
+    let r2 = dot(radial,radial)/(s.radius*s.radius)
+    if r2 >= 1.0 { return p }
+    let w = std.f64.pow(1.0-r2,s.falloff)*s.strength
+    let q = sub(p,s.center)
+    if s.op == "pinch" { return sub(p,mul(sub(q,mul(s.axis,dot(q,s.axis))),w)) }
+    if s.op == "flatten" { return sub(p,mul(s.axis,w*dot(q,s.axis))) }
+    if s.op == "twist" || s.op == "bend" {
+        let a = if s.op == "bend" { w*along/s.radius } else { w }
+        return add(s.center,rotate_axis(q,s.axis,a))
+    }
+    if s.op == "fold" { return add(p,mul(s.axis,w*(1.0-4.0*r2)*(1.0-0.65*t))) }
+    if s.op == "gather" {
+        let side = dot(radial,cross(s.axis,s.direction))/s.radius
+        let u = side/(0.80+0.72*t)
+        let a = 10.5*u + s.phase + 2.4*t + 0.83*std.f64.sin(4.0*u-4.5*t+s.phase)
+        let wave = std.f64.cos(a)-0.18*std.f64.cos(2.0*a+0.7*t)
+        let taper = 0.56+0.44*std.f64.sin(t*TAU*0.5)
+        return add(p,mul(s.axis,w*taper*(1.0-t*0.82)*wave))
+    }
+    // Stretch opposite sides away from the centre plane; inflate translates both.
+    if s.op == "stretch" { return add(p,mul(s.axis,w*dot(q,s.axis)/s.radius)) }
+    add(p,mul(s.axis,if s.op == "dent" { -w } else { w }))
+}

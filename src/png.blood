@@ -1,0 +1,30 @@
+namespace bone
+
+// PNG framing adapted from the Corpus Fiber project. RGB8, filter 0, no temporary files.
+priv fn chunk(mut out: std.bytes.Bytes, tag: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_str(tag)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_of()[start..out.len()])
+    out.push_u32_be(crc)
+}
+
+priv fn png(n: u64, rows: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x89504e47)
+    out.push_u32_be(0x0d0a1a0a)
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(n.to_u32())
+    header.push_u32_be(n.to_u32())
+    header.push_byte(8)
+    header.push_byte(2)
+    header.push_byte(0)
+    header.push_byte(0)
+    header.push_byte(0)
+    chunk(mut out, "IHDR", header.view_of())
+    let compressed = std.compress.deflate.deflate_zlib_level(rows, 1)
+    chunk(mut out, "IDAT", compressed.view_of())
+    chunk(mut out, "IEND", header.view_of()[0..0])
+    out
+}

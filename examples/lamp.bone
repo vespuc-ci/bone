@@ -1,0 +1,74 @@
+model Sarka
+# A hinged desk lamp. Coordinates in mm, Y up; positive Z faces the viewer.
+param rise = 228mm
+param reach = 260mm
+param rod = 5mm
+style A rod = 7mm
+param joint = 14mm
+style A joint = 18mm
+param lip = 86mm
+style A lip = 95mm
+param tilt = 25deg
+param sage = 0.135
+style A sage = 0.32
+paint enamel = 0.026, sage, 0.125, 0, 0.29
+paint brass = 0.82, 0.46, 0.16, 1, 0.27
+paint iron = 0.032, 0.041, 0.043, 0, 0.32
+paint rubber = 0.016, 0.019, 0.021, 0, 0.72
+paint opal = 0.9, 0.84, 0.58, 0, 0.33
+component disk r h = cylinder r, h, h * 0.19
+
+# Stepped base, switch with an engraved-looking inset and swivel.
+part foot rubber = disk 91mm, 4mm
+part band brass = disk 93mm, 3mm | at foot.end
+part base enamel = cylinder 95mm, 21mm, 8mm | at band.end
+part collar iron = cylinder 28mm, 7mm | at base.end
+part swivel brass = cylinder 20mm, 22mm | at collar.end
+part bezel iron = disk 12mm, 3mm | at base.end | offset 52mm, 0mm, 24mm
+part switch brass = cylinder 9mm, 8mm, 2mm | at bezel.end
+part mark iron = box 1.5mm, 0.5mm, 6mm | at switch.end | offset 0mm, 0mm, 3mm
+
+# The two parallel arms share three axle centres. All downstream parts
+# follow the elbow when rise changes.
+anchor root = 0mm, swivel.end.y, 0mm
+anchor elbow = -105mm, root.y + rise, 0mm
+anchor head = elbow.x + reach, elbow.y + 118mm, 0mm
+part lower enamel = sweep rod, root, elbow | offset 0mm, 0mm, 10mm | mirror z
+part upper enamel = sweep rod, elbow, head | offset 0mm, 0mm, 10mm | mirror z
+component axle r = cylinder r, 36mm, 2mm
+part shoulder iron = axle joint | at root | rotate 90deg, 0deg, 0deg | offset 0mm, 0mm, -18mm
+part hinge iron = axle joint | at elbow | rotate 90deg, 0deg, 0deg | offset 0mm, 0mm, -18mm
+part wrist iron = axle joint | at head | rotate 90deg, 0deg, 0deg | offset 0mm, 0mm, -18mm
+part shoulderCap brass = disk 9mm, 4mm | at shoulder.end | rotate 90deg, 0deg, 0deg | mirror z
+part hingeCap brass = disk 9mm, 4mm | at hinge.end | rotate 90deg, 0deg, 0deg | mirror z
+part wristCap brass = disk 9mm, 4mm | at wrist.end | rotate 90deg, 0deg, 0deg | mirror z
+
+# A flared spun shade. The neck points down and away from the arm.
+part neck brass = cylinder 12mm, 32mm | at head | rotate 0deg, 0deg, 180deg + tilt
+part socket iron = cylinder 22mm, 32mm | at neck.end | rotate 0deg, 0deg, 180deg + tilt
+part fins brass = disk 23mm, 2mm | repeat 3 | at socket.start | offset (8mm+i*6mm)*sin(tilt), -(8mm+i*6mm)*cos(tilt), 0mm | rotate 0deg, 0deg, 180deg + tilt
+profile mouth = lip
+profile hem = lip - 0.4mm
+profile skirt = lip * 0.978
+profile skirtMid = lip * 0.935
+profile belly = lip * 0.865
+profile bellyMid = lip * 0.78
+profile shoulderLow = lip * 0.68
+profile shoulderMid = lip * 0.57
+profile shoulderHigh = lip * 0.47
+profile crown = lip * 0.39
+profile seat = 28mm
+profile top = 24mm
+part shade enamel = loft mouth:0mm, hem:6mm, skirt:16mm, skirtMid:28mm, belly:42mm, bellyMid:55mm, shoulderLow:67mm, shoulderMid:78mm, shoulderHigh:86mm, crown:91mm, seat:93.5mm, top:94mm | from end | at socket.end | rotate 0deg,0deg,tilt
+part rim brass = disk lip + 1mm, 4mm | from end | at shade.start | rotate 0deg,0deg,tilt
+part lens opal = cylinder lip - 5mm, 5mm, 2mm | from end | at rim.start | rotate 0deg,0deg,tilt
+
+# The cable ducks behind the joint, then runs into the head.
+anchor bendA = elbow.x - 36mm, elbow.y + 75mm, 0mm
+anchor bendB = head.x - 83mm, head.y - 95mm, 0mm
+part lead rubber = sweep 2.5mm, elbow, bendA, bendB, head
+anchor outlet = -91mm, 14mm, -12mm
+anchor floorA = -169mm, 14mm, -12mm
+anchor floorB = -154mm, 3mm, -98mm
+anchor tail = -246mm, 3mm, -100mm
+part cord rubber = sweep 3mm, outlet, floorA, floorB, tail

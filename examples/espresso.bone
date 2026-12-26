@@ -1,0 +1,130 @@
+model Riva
+# Work from the counter up. Only the frame, steam valve and feet follow the sides.
+param width = 286mm
+param rise = 221mm
+param angle = -32deg
+range width = 280mm, 340mm
+range rise = 216mm, 256mm
+range angle = -48deg, -15deg
+param cheek = width/2
+param corner = 21mm
+style A corner = 37mm
+param crown = 8mm
+style A crown = 18mm
+param grip = 14mm
+style A grip = 18mm
+param knob = 18mm
+style A knob = 22mm
+param dial = 28mm
+style A dial = 33mm
+param red = 0.023
+style A red = 0.79
+param green = 0.118
+style A green = 0.165
+param blue = 0.122
+style A blue = 0.075
+paint lacquer = red,green,blue,0.12,0.26
+param polish = 0.145
+style A polish = 0.34
+paint steel = 0.77,0.79,0.82,0.96,polish
+paint satin = 0.46,0.48,0.51,0.84,0.38
+paint brass = 0.86,0.47,0.18,0.9,0.3
+paint ink = 0.014,0.017,0.022,0.16,0.4
+paint rubber = 0.012,0.014,0.017,0,0.74
+paint porcelain = 0.91,0.83,0.66,0,0.22
+paint coffee = 0.23,0.082,0.024,0,0.4
+paint amber = 1,0.22,0.028,0,0.26
+paint walnut walnut_dyed = 1,0.86,0.71,0,0.76
+component disk r h = cylinder r,h,h*0.18
+
+part foot rubber = cylinder 17mm,10mm,2mm | at cheek-36mm,0mm,122mm-244mm*i | repeat 2 | mirror x
+part sole ink = plate width-8mm,6mm,307mm,corner,-2mm,1mm | at 0mm,10mm,0mm
+part base lacquer = plate width,18mm,320mm,corner,5mm,3mm | at sole.end
+part boiler lacquer = plate width-6mm,rise-base.end.y-3mm,176mm,corner,4mm,3mm | at base.end | offset 0mm,0mm,-68mm
+part seam ink = plate width-12mm,3mm,170mm,corner,0mm,0mm | at boiler.end
+part splash satin = plate width-2*corner-10mm,rise-61mm,3mm,1.4mm,-0.8mm,0.6mm | at 0mm,56mm,21.5mm
+part hood lacquer = plate width,96mm,296mm,corner,6mm,crown | at 0mm,rise,-14mm
+part warmer steel = shell width-2*crown-9mm,11mm,249mm,19mm,3mm,3mm,1.5mm | at hood.end
+part slat satin = plate width-2*crown-40mm,1.8mm,6mm,2mm,0mm,0.8mm | at 0mm,warmer.start.y+3mm,-100mm+i*20mm | repeat 11
+part stanchion steel = cylinder 3.2mm,17mm,0.6mm | at cheek-crown-17mm,warmer.start.y+3mm,-116mm+204mm*i | repeat 2 | mirror x
+anchor railNear = cheek-crown-17mm,stanchion_1.end.y,88mm
+anchor railFar = railNear.x,railNear.y,-116mm
+part guard steel = sweep 3.2mm,railNear,railFar | mirror x
+part endcap steel = sphere 3.2mm | at railNear | offset 0mm,-3.2mm,0mm | mirror x
+part rearCap steel = sphere 3.2mm | at railFar | offset 0mm,-3.2mm,0mm | mirror x
+
+# A real well and a detachable perforated grate. The metal bridges the rim.
+part basin ink = shell width-22mm,20mm,122mm,17mm,4mm,3mm,1mm | at 0mm,base.end.y,89mm
+part grate steel = machine stock deck width-42mm,3mm,119mm; cut a -99mm,-1mm,0mm,5mm,5mm,94mm; cut b -88mm,-1mm,0mm,5mm,5mm,94mm; cut c -77mm,-1mm,0mm,5mm,5mm,94mm; cut d -66mm,-1mm,0mm,5mm,5mm,94mm; cut e -55mm,-1mm,0mm,5mm,5mm,94mm; cut f -44mm,-1mm,0mm,5mm,5mm,94mm; cut g -33mm,-1mm,0mm,5mm,5mm,94mm; cut h -22mm,-1mm,0mm,5mm,5mm,94mm; cut j -11mm,-1mm,0mm,5mm,5mm,94mm; cut k 0mm,-1mm,0mm,5mm,5mm,94mm; cut l 11mm,-1mm,0mm,5mm,5mm,94mm; cut m 22mm,-1mm,0mm,5mm,5mm,94mm; cut n 33mm,-1mm,0mm,5mm,5mm,94mm; cut o 44mm,-1mm,0mm,5mm,5mm,94mm; cut p 55mm,-1mm,0mm,5mm,5mm,94mm; cut q 66mm,-1mm,0mm,5mm,5mm,94mm; cut r 77mm,-1mm,0mm,5mm,5mm,94mm; cut s 88mm,-1mm,0mm,5mm,5mm,94mm; cut t 99mm,-1mm,0mm,5mm,5mm,94mm | at basin.end
+part trim brass = plate width-2*corner,3mm,1.6mm,0.7mm,0.3mm,0.3mm | at 0mm,22mm,160.8mm
+
+# Recessed service indicator on the right cheek. Local front rotates to +X.
+part service satin = machine stock panel 92mm,44mm,5mm; cut socket 27mm,11mm,2mm,22mm,22mm,5mm; cut ventA -33mm,8mm,2mm,4mm,28mm,5mm; cut ventB -24mm,8mm,2mm,4mm,28mm,5mm; cut ventC -15mm,8mm,2mm,4mm,28mm,5mm; cut ventD -6mm,8mm,2mm,4mm,28mm,5mm; cut ventE 3mm,8mm,2mm,4mm,28mm,5mm | face socketBase socket front | at cheek-0.5mm,92mm,-68mm | rotate 0deg,90deg,0deg
+part indicator ink = cylinder 9mm,3mm,0.8mm | on service.face.socketBase
+part led amber = cylinder 4mm,2mm,0.8mm | at indicator.end | rotate 0deg,0deg,-90deg
+
+# Pressure gauge. 21 engraved divisions and the needle follow the dial centre.
+anchor centre = 0mm,rise+47mm,134mm
+part bezel brass = disk dial+3mm,6mm | at centre | rotate 90deg,0deg,0deg
+part gasket ink = disk dial+0.5mm,2mm | at bezel.end | rotate 90deg,0deg,0deg
+part dialFace porcelain = disk dial-1mm,1.4mm | at gasket.end | rotate 90deg,0deg,0deg
+param track = dial-5mm
+part tick ink = box 0.78mm,3.4mm,0.4mm,0mm | at dialFace.end | offset (track-1.7mm)*sin(-130deg+i*13deg),(track-1.7mm)*cos(-130deg+i*13deg),0.2mm | rotate 0deg,0deg,130deg-i*13deg | repeat 21
+part marker amber = box 1.6mm,2.5mm,0.4mm,0mm | at dialFace.end | offset (track-4.6mm)*sin(-130deg+i*65deg),(track-4.6mm)*cos(-130deg+i*65deg),0.2mm | rotate 0deg,0deg,130deg-i*65deg | repeat 5
+part pointer ink = box 1.4mm,track-6mm,0.8mm,0.25mm | at dialFace.end | rotate 0deg,0deg,-38deg | offset 0mm,0mm,0.4mm
+part pin brass = disk 3mm,2mm | at dialFace.end | rotate 90deg,0deg,0deg
+param buttons = -cheek+52mm
+part switchRim brass = disk 12mm,4mm | at buttons+32mm*i,centre.y,centre.z | rotate 90deg,0deg,0deg | repeat 2
+part switch ink = disk 9.5mm,7mm | at buttons+32mm*i,centre.y,centre.z+4mm | rotate 90deg,0deg,0deg | repeat 2
+part lamp amber = disk 2mm,1mm | at buttons+32mm*i,centre.y+18mm,centre.z | rotate 90deg,0deg,0deg | repeat 2
+part toggle steel = cylinder 3mm,13mm,1mm | at switch_0.end | rotate 68deg,0deg,0deg | offset 0mm,0mm,-1.5mm
+part toggleB steel = cylinder 3mm,13mm,1mm | at switch_1.end | rotate 112deg,0deg,0deg | offset 0mm,0mm,-1.5mm
+part head steel = sphere 4mm | at toggle.end | offset 0mm,-4mm,0mm
+part headB steel = sphere 4mm | at toggleB.end | offset 0mm,-4mm,0mm
+anchor valve = cheek-60mm,centre.y,centre.z
+part valveSeat brass = disk 25mm,5mm | at valve | rotate 90deg,0deg,0deg
+part steamKnob walnut = cylinder knob,30mm,4mm | at valveSeat.end | rotate 90deg,0deg,0deg
+part scale brass = box 1.2mm,4mm,0.8mm,0.3mm | at valve | offset 30mm*sin(-60deg+i*15deg),30mm*cos(-60deg+i*15deg),0.4mm | rotate 0deg,0deg,60deg-i*15deg | repeat 9
+part stud brass = disk 2mm,1mm | at steamKnob.end | offset 0mm,knob-7mm,0mm | rotate 90deg,0deg,0deg
+
+# Brew group and removable portafilter. All distances follow the lower edge of the hood.
+part mount ink = disk 49mm,7mm | at -22mm,rise,78mm | rotate 180deg,0deg,0deg
+part group steel = cylinder 45mm,23mm,3mm | at mount.end | rotate 180deg,0deg,0deg
+part collar satin = cylinder 46mm,2mm,0.7mm | at group.start | offset 0mm,-6mm,0mm | rotate 180deg,0deg,0deg
+part screw steel = disk 3mm,2mm | at group.start | offset 31mm-62mm*i,-14mm,32mm | rotate 90deg,44deg-88deg*i,0deg | repeat 2
+part seal brass = disk 43mm,4mm | at group.end | rotate 180deg,0deg,0deg
+part lock ink = disk 39mm,5mm | at seal.end | rotate 180deg,0deg,0deg
+part basket steel = cylinder 37mm,25mm,5mm | at lock.end | rotate 180deg,0deg,0deg
+part funnel satin = cone 29mm,13mm,11mm | at basket.end | rotate 180deg,0deg,0deg
+part nozzle brass = disk 10mm,9mm | at funnel.end | rotate 180deg,0deg,0deg
+anchor joint = basket.start.x+34mm*sin(angle),basket.start.y-12mm,basket.start.z+34mm*cos(angle)
+part stem steel = disk 10mm,33mm | at joint | rotate 90deg,angle,0deg
+part ferrule brass = disk grip+0.5mm,6mm | at stem.end | rotate 90deg,angle,0deg
+part handle walnut = form grip*2,118mm,grip*1.8,grip*0.76,1.16,7deg,18deg | at ferrule.end | rotate 90deg,angle,0deg
+part heel brass = disk grip,3mm | at handle.end | rotate 90deg,angle+7deg,0deg
+
+# Steam arm with separate insulated sleeve.
+anchor socket = valve.x,rise,94mm
+part ball steel = sphere 12mm | at socket | offset 0mm,4mm,0mm | rotate 180deg,0deg,0deg
+anchor throat = socket.x,ball.end.y+3mm,socket.z
+anchor bendA = throat.x,throat.y-38mm,throat.z
+anchor bendB = throat.x+52mm,throat.y-14mm,throat.z+18mm
+anchor turn = throat.x+52mm,throat.y-52mm,throat.z+18mm
+part wand steel = sweep 4.5mm,throat,bendA,bendB,turn
+part sleeve ink = cylinder 8mm,34mm,2mm | at turn | rotate 180deg,0deg,0deg
+part tube steel = cylinder 4.5mm,33mm,0.4mm | at sleeve.end | rotate 180deg,0deg,0deg
+part tip satin = cone 5mm,7mm,14mm | at tube.end | rotate 180deg,0deg,0deg
+
+# Cup solid includes its own floor and return wall; handle is a half circle.
+param cupDiameter = 70mm
+param wall = 4mm
+param floor = 5mm
+param cupHeight = 56mm
+range cupDiameter = 60mm,84mm
+range wall = 3mm,6mm
+range floor = wall,9mm
+range cupHeight = 54mm,64mm
+param cupRadius = cupDiameter/2
+part cup porcelain = shell cupDiameter,cupHeight,cupDiameter,cupRadius,wall,floor,wall/2 | at grate.end | offset -22mm,0mm,-11mm
+part ear porcelain = form 8mm,53.4mm,8mm,4mm,1,180deg,0deg | at cup.start | offset cupRadius-1mm,cupHeight-11mm,0mm | rotate 0deg,0deg,-90deg
+part crema coffee = cylinder cupRadius-wall,cupHeight-14mm-floor-wall,0.6mm | at cup.start | offset 0mm,floor+wall,0mm

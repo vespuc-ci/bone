@@ -1,0 +1,118 @@
+namespace bone
+
+// Open-top shell (tray/cup): one (inset, y) profile swept around the
+// section outline and capped by grid_mesh at both ends -- the hard planar
+// bottom (y = 0) and the hard planar interior floor (y = floor). The
+// profile runs: outer wall up, outer roll over the rim, flat lip, inner
+// roll down to the inner wall, inner wall down, then a fillet into the
+// floor. w == d with corner == w/2 is circular; otherwise the section is
+// a rounded rectangle. Wall, floor and lip are in mm, centred on XZ.
+
+priv fn shell_steps(radius: f64) -> u64 {
+    let n: u64 = 4
+    while n < 16 && n.to_f64()*0.75 < radius { n += 1 }
+    n
+}
+
+priv fn shell_mesh(w: f64, h: f64, d: f64, corner: f64, wall: f64, floor: f64, lip: f64, mat: u64) -> Mesh fails { Invalid } {
+    if !geo_fin(w) || !geo_fin(h) || !geo_fin(d) || !geo_fin(corner) || !geo_fin(wall) || !geo_fin(floor) || !geo_fin(lip) {
+        fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: dimensions must be finite" }
+    }
+    if w <= 0.0 || h <= 0.0 || d <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: width, height and depth must be positive" }
+    }
+    if floor <= 0.0 || lip <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: floor and lip must be positive" }
+    }
+    if 2.0*lip > wall {
+        fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: lip $lip mm too wide for wall $wall mm" }
+    }
+    if floor + lip >= h {
+        fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: floor $floor mm and lip $lip mm do not fit height $h mm" }
+    }
+    let circ = w == d && corner == w*0.5
+    if circ {
+        if wall >= corner {
+            fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: wall $wall mm too thick for radius $corner mm" }
+        }
+    } else {
+        if corner <= 0.0 || corner >= std.num.min(w,d)*0.5 {
+            fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: corner $corner mm outside 0..min(width,depth)/2" }
+        }
+        if wall >= corner {
+            fail Invalid { code: "E_GEOMETRY", message: "shell_mesh: wall $wall mm too thick for corner $corner mm" }
+        }
+    }
+    let r = lip
+    let na = shell_steps(r)
+    // Floor fillet radius: capped so a straight inner wall always remains
+    // between the rim roll and the fillet (h - lip - floor > 0 checked above).
+    let rf = std.num.min((corner-wall)*0.5,std.num.min(wall, std.num.min(floor, (h-lip-floor)*0.5)))
+    let nf = shell_steps(rf)
+    let insets: Vec<f64> = []
+    let heights: Vec<f64> = []
+    // Bottom rim, then outer wall with a mid row so the long straight
+    // cannot skew the roll normals above it.
+    insets.push(0.0)
+    heights.push(0.0)
+    insets.push(0.0)
+    heights.push((h-r)*0.5)
+    // Outer roll: tangent to the outer wall at (0, h-r), to the lip at (r, h).
+    for k in 0..=na {
+        let a = TAU*0.25*k.to_f64()/na.to_f64()
+        insets.push(r*(1.0-std.f64.cos(a)))
+        heights.push(h-r+r*std.f64.sin(a))
+    }
+    // Flat lip; skipped when 2*lip == wall so the rolls meet at one ring.
+    if wall > 2.0*r {
+        insets.push(wall-r)
+        heights.push(h)
+    }
+    // Inner roll: tangent to the lip at (wall-r, h), to the inner wall at (wall, h-r).
+    for k in 1..=na {
+        let a = TAU*0.25*k.to_f64()/na.to_f64()
+        insets.push(wall-r+r*std.f64.sin(a))
+        heights.push(h-r+r*std.f64.cos(a))
+    }
+    // Inner wall, with a mid row for the same reason as the outer wall.
+    insets.push(wall)
+    heights.push(((h-r)+(floor+rf))*0.5)
+    // Floor fillet: tangent to the inner wall at (wall, floor+rf), to the
+    // floor plane at (wall+rf, floor); grid_mesh fans the floor from there.
+    for k in 0..=nf {
+        let a = TAU*0.25*k.to_f64()/nf.to_f64()
+        insets.push(wall+rf-rf*std.f64.cos(a))
+        heights.push(floor+rf-rf*std.f64.sin(a))
+    }
+    let cols: u64 = if circ { 64 } else { 36 }
+    let grid: Vec<Point> = []
+    let rows_used: u64 = 0
+    let prev_s = -1.0
+    let prev_y = -1.0
+    for j in 0..insets.len() {
+        let s = insets[j]
+        let y = heights[j]
+        // Drop consecutive duplicate profile points (rolls meeting at the
+        // rim, fillet meeting the inner wall) so no strip degenerates.
+        if j == 0 || s != prev_s || y != prev_y {
+            prev_s = s
+            prev_y = y
+            rows_used += 1
+            if circ {
+                let rad = w*0.5-s
+                for i in 0..cols {
+                    let a = TAU*i.to_f64()/cols.to_f64()
+                    grid.push(xyz(rad*std.f64.cos(a), y, rad*std.f64.sin(a)))
+                }
+            } else {
+                let outline = geo_box_outline(w*0.5-s, d*0.5-s, corner-s)
+                for p in outline { grid.push(xyz(p.x, y, p.z)) }
+            }
+        }
+    }
+    let mesh = grid_mesh(grid, rows_used, cols, mat)
+    // The last strip meets the horizontal interior floor tangentially.
+    let last = (rows_used-1)*(cols+1)
+    for i in last..(last+cols+1) { mesh.normals[i] = UP }
+    mesh
+}

@@ -1,0 +1,36 @@
+namespace bone
+
+priv const STEPS: u64 = 256
+priv const TAU: f64 = 6.283185307179586
+
+@derive(Copy)
+priv struct Point { x: f64, y: f64, z: f64 }
+
+priv fn sub(a: Point, b: Point) -> Point { Point { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+priv fn add(a: Point, b: Point) -> Point { Point { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+priv fn mul(a: Point, t: f64) -> Point { Point { x: a.x*t, y: a.y*t, z: a.z*t } }
+priv fn dot(a: Point, b: Point) -> f64 { a.x*b.x + a.y*b.y + a.z*b.z }
+priv fn length(a: Point) -> f64 { std.f64.sqrt(dot(a, a)) }
+priv fn cross(a: Point, b: Point) -> Point {
+    Point { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+
+priv struct Contour { points: Vec<Point>, line: u64 }
+
+// Sample the superellipse for a closed contour in the XZ plane.
+priv fn boundary(width: f64, depth: f64, n: f64, height: f64, dip: f64) -> Vec<Point> {
+    let pts: Vec<Point> = []
+    for i in 0..STEPS {
+        let t = TAU * i.to_f64() / STEPS.to_f64()
+        let c = std.f64.cos(t)
+        let s = std.f64.sin(t)
+        let d = std.f64.pow(std.f64.pow(std.f64.abs(c), n) + std.f64.pow(std.f64.abs(s), n), -1.0/n)
+        pts.push(Point { x: width*0.5*c*d, y: height - dip*std.f64.cos(4.0*t), z: depth*0.5*s*d })
+    }
+    pts
+}
+
+@derive(Copy)
+priv struct Knot { scale: f64, offset: f64, y: f64, wave: f64 }
+
+priv struct Meridian { knots: Vec<Knot>, line: u64 }

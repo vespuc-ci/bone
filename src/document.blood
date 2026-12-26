@@ -1,0 +1,422 @@
+namespace bone
+
+// Names resolve in document order. A part exports two transformed attachment
+// points, not a bounding box: the centres of its first and last sections.
+priv struct Recipe { args: Vec<str>, body: str, scope: u64, line: u64 }
+@derive(Copy)
+priv struct Profile { rx: f64, rz: f64, line: u64 }
+priv struct Document {
+    vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
+    profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
+    contours: Map<str,Contour>, curves: Map<str,Meridian>,
+    faces: Map<str,Basis>, rows: Map<str,ControlRow> = Map.new(),
+    current_param: str,
+    styled: Set<str>, simple: bool, vertices: u64 = 0
+}
+
+priv fn problem(line: u64, detail: str) -> Invalid {
+    Invalid { code: "E_DOCUMENT", message: "line $line: $detail" }
+}
+
+priv fn words(text: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for w in text.trim().replace("\t"," ").split(" ") {
+        if !w.is_empty() { result.push(w.clone()) }
+    }
+    result
+}
+
+priv fn identifier(name: str, line: u64) fails { Invalid } {
+    if name.is_empty() || name.len() > 64 || name == "i" { fail problem(line,"invalid or reserved name '$name'") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (i > 0 && c >= 48 && c <= 57)) {
+            fail problem(line,"expected an identifier, got '$name'")
+        }
+    }
+}
+
+priv fn quantity(text: str, vars: Vec<Binding>, kind: u64, line: u64) -> f64 fails { Invalid } {
+    let q = expression(text,vars,line)?
+    if q.kind != kind {
+        let expected = if kind == 1 { "length (mm, cm or m)" } else if kind == 2 { "angle (deg)" } else { "scalar" }
+        fail problem(line,"expected $expected, got '$text'")
+    }
+    if std.f64.abs(q.value) > 1000000.0 { fail problem(line,"value out of range: $text") }
+    q.value
+}
+
+priv fn triple(text: str, vars: Vec<Binding>, kind: u64, line: u64) -> Point fails { Invalid } {
+    let v = text.split(",")
+    if v.len() != 3 { fail problem(line,"expected three comma-separated values: $text") }
+    xyz(quantity(v[0],vars,kind,line)?,quantity(v[1],vars,kind,line)?,quantity(v[2],vars,kind,line)?)
+}
+
+priv fn bind_point(mut vars: Vec<Binding>, name: str, p: Point) {
+    vars.push(Binding { name: "${name}.x", amount: Qty { kind: 1, value: p.x } })
+    vars.push(Binding { name: "${name}.y", amount: Qty { kind: 1, value: p.y } })
+    vars.push(Binding { name: "${name}.z", amount: Qty { kind: 1, value: p.z } })
+}
+
+priv fn point_ref(text: str, vars: Vec<Binding>, line: u64) -> Point fails { Invalid } {
+    let name = text.trim()
+    if name.contains(",") { return triple(name,vars,1,line)? }
+    for i in 0..vars.len() {
+        if vars[i].name == "${name}.x" && i+2 < vars.len() {
+            return xyz(vars[i].amount.value,vars[i+1].amount.value,vars[i+2].amount.value)
+        }
+    }
+    fail problem(line,"unknown anchor '$name'; define it before use")
+}
+
+priv fn paint_index(paints: Vec<Paint>, name: str, line: u64) -> u64 fails { Invalid } {
+    for i in 0..paints.len() { if paints[i].name == name { return i } }
+    fail problem(line,"unknown paint '$name'")
+}
+
+priv fn define_paint(mut doc: Document, head: Vec<str>, body: str, line: u64) fails { Invalid } {
+    let fields = body.split(",")
+    let tex = if head.len() == 3 { head[2].clone() } else { "plain" }
+    let textures: Vec<str> = ["plain","weave","walnut","weave_dyed","walnut_dyed"]
+    if fields.len() != 5 || !textures.contains(tex) {
+        fail problem(line,"paint name [plain|weave|walnut|weave_dyed|walnut_dyed] = red, green, blue, metallic, roughness")
+    }
+    let a: Vec<f64> = []
+    for f in fields {
+        let x = quantity(f,doc.vars,0,line)?
+        if x < 0.0 || x > 1.0 { fail problem(line,"paint factors must be in 0..1") }
+        a.push(x)
+    }
+    doc.paints.push(Paint { name: head[1].clone(), rgb: xyz(a[0],a[1],a[2]), metal:a[3], rough:a[4], texture:move tex })
+}
+
+priv fn command(text: str) -> (str,str) {
+    let clean = text.trim().replace("\t"," ")
+    let pos = clean.find(" ") ?? clean.len()
+    (clean[0..pos].clone(),clean[pos..clean.len()].trim())
+}
+
+priv struct Shape {
+    mesh: Mesh, start: Point, end: Point, grain_uv: bool = false,
+    regions: Vec<str> = [], owners: Vec<u64> = [], open_sheet: bool = false
+}
+
+priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let (kind,args) = command(text)
+    let fields = args.split(",")
+    let origin = xyz(0.0,0.0,0.0)
+    if kind == "skin" || kind == "pleat" { return fabric(kind,args,doc,vars,mat,line)? }
+    if kind == "machine" { return machined(args,vars,mat,line)? }
+    if kind == "shell" || kind == "form" || kind == "plate" {
+        return industrial(kind,fields,vars,mat,line)?
+    }
+    if kind == "beam" {
+        let result = beam_shape(fields,vars,mat,line)?
+        result.grain_uv = true
+        return move result
+    }
+    if kind == "radial" || kind == "loop" { return contour_shape(kind,fields,doc,vars,mat,line)? }
+    if kind == "sweep" {
+        if fields.len() != 3 && fields.len() != 5 { fail problem(line,"sweep radius, start, [control1, control2,] end") }
+        let radius = quantity(fields[0],vars,1,line)?
+        let path: Vec<Point> = []
+        for i in 1..fields.len() { path.push(point_ref(fields[i],vars,line)?) }
+        return Shape { mesh: tube(path,radius,mat)?, start:path[0], end:path[path.len()-1] }
+    }
+    if kind == "loft" {
+        if fields.len() < 2 || fields.len() > 64 { fail problem(line,"loft requires 2..64 profile:height pairs") }
+        let rings: Vec<Section> = []
+        for f in fields {
+            let kv = f.split(":")
+            if kv.len() != 2 { fail problem(line,"expected profile:height, got '$f'") }
+            let name = kv[0].trim()
+            let .Some(p) = doc.profiles.lookup(name) else { fail problem(line,"unknown profile '$name'") }
+            if p.line >= line { fail problem(line,"declare profile '$name' before use") }
+            let y = quantity(kv[1],vars,1,line)?
+            rings.push(Section { y,rx:p.rx,rz:p.rz })
+        }
+        return Shape { mesh:sections(rings,mat)?, start:mul(UP,rings[0].y), end:mul(UP,rings[rings.len()-1].y) }
+    }
+    let n: u64 = match kind {
+        "sphere" => 1, "cylinder" => 2, "cone" | "box" => 3,
+        _ => fail problem(line,"unknown shape '$kind'"),
+    }
+    let rounded = kind == "cylinder" || kind == "box"
+    if fields.len() != n && !(rounded && fields.len() == n+1) { fail problem(line,"$kind requires $n dimensions; only cylinder and box accept an optional bevel") }
+    let dims: Vec<f64> = []
+    for f in fields { dims.push(quantity(f,vars,1,line)?) }
+    if rounded && dims.len() == n {
+        let span = if kind == "box" { std.num.min(dims[0],dims[2]) } else { dims[0]*2.0 }
+        dims.push(std.num.min(span,dims[1])*(if doc.simple { 0.14 } else { 0.035 }))
+    }
+    let height = if kind == "sphere" { dims[0]*2.0 } else if kind == "cone" { dims[2] } else { dims[1] }
+    Shape { mesh:solid(kind,dims,mat)?,start:origin,end:mul(UP,height) }
+}
+
+// Components are nonrecursive parameterised shape expressions. Evaluate
+// arguments in caller scope before introducing any formal parameters.
+priv fn instantiate(doc: Document, text: str, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let (name,args) = command(text)
+    let .Some(recipe) = doc.recipes.get_view(name) else { return geometry(text,doc,doc.vars,mat,line)? }
+    let values = args.split(",")
+    if recipe.args.len() != values.len() { fail problem(line,"wrong argument count for $name") }
+    let local = doc.vars.slice(0,recipe.scope)
+    for i in 0..values.len() {
+        local.push(Binding { name:recipe.args[i].clone(), amount:expression(values[i],doc.vars,line)? })
+    }
+    geometry(recipe.body,doc,local,mat,recipe.line)?
+}
+
+priv struct Basis { x: Point, y: Point, z: Point }
+
+priv fn rotate_axis(p: Point, axis: Point, degrees: f64) -> Point {
+    let t = degrees*TAU/360.0
+    let c = std.f64.cos(t)
+    add(add(mul(p,c),mul(cross(axis,p),std.f64.sin(t))),mul(axis,(1.0-c)*dot(axis,p)))
+}
+
+priv fn rotate_xyz(p: Point, r: Point) -> Point {
+    rotate_axis(rotate_axis(rotate_axis(p,RIGHT,r.x),UP,r.y),FRONT,r.z)
+}
+
+priv fn transform(b: Basis, p: Point) -> Point {
+    add(add(mul(b.x,p.x),mul(b.y,p.y)),mul(b.z,p.z))
+}
+
+priv fn place_shape(mut doc: Document, name: str, mat: u64, clauses: Vec<str>, flip: str, line: u64) fails { Invalid } {
+    let s = instantiate(doc,clauses[0],mat,line)?
+    let offset = xyz(0.0,0.0,0.0)
+    let rotation = offset
+    let target = offset
+    let pivot = offset
+    let seen: Set<str> = Set.new()
+    let faces: Vec<str> = []
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op == "face" { faces.push(arg.clone()); continue }
+        if !seen.insert(op.clone()) { fail problem(line,"duplicate placement '$op'") }
+        if op == "repeat" || op == "mirror" { continue }
+        if op == "rotate" { rotation = triple(arg,doc.vars,2,line)?; continue }
+        if op == "offset" { offset = triple(arg,doc.vars,1,line)?; continue }
+        if op == "at" || op == "on" { target = point_ref(arg,doc.vars,line)?; continue }
+        if op == "from" && arg == "high" {
+            pivot.y = s.mesh.points[0].y
+            for p in s.mesh.points { pivot.y = std.num.max(pivot.y,p.y) }
+            continue
+        }
+        if op == "from" && (arg == "start" || arg == "end") {
+            pivot = if arg == "start" { s.start } else { s.end }
+            continue
+        }
+        fail problem(line,"unknown placement '$op' (at, on, face, from start|end|high, offset, rotate, repeat, mirror)")
+    }
+    if (seen.contains("at") || seen.contains("on")) && !seen.contains("from") { pivot = s.start }
+    let b = Basis { x:rotate_xyz(RIGHT,rotation),y:rotate_xyz(UP,rotation),z:rotate_xyz(FRONT,rotation) }
+    if seen.contains("on") {
+        if seen.contains("at") { fail problem(line,"choose either on or at") }
+        for j in 1..clauses.len() {
+            let (op,arg) = command(clauses[j])
+            if op != "on" { continue }
+            let .Some(frame) = doc.faces.get_view(arg) else { fail problem(line,"on requires a named face, got '$arg'") }
+            b = Basis { x:transform(frame,b.x),y:transform(frame,b.y),z:transform(frame,b.z) }
+        }
+    }
+    let shift = sub(add(target,offset),transform(b,pivot))
+    if !flip.is_empty() {
+        let axis = if flip == "x" { RIGHT } else if flip == "y" { UP } else { FRONT }
+        b.x = sub(b.x,mul(axis,2.0*dot(b.x,axis)))
+        b.y = sub(b.y,mul(axis,2.0*dot(b.y,axis)))
+        b.z = sub(b.z,mul(axis,2.0*dot(b.z,axis)))
+        shift = sub(shift,mul(axis,2.0*dot(shift,axis)))
+        for j in 0..(s.mesh.indices.len()/3) {
+            let k = 3*j
+            let tmp = s.mesh.indices[k]
+            s.mesh.indices[k] = s.mesh.indices[k+1]
+            s.mesh.indices[k+1] = tmp
+        }
+        for uv in mut s.mesh.uv { uv.sign = -uv.sign }
+    }
+    for f in faces {
+        let tokens = words(f)
+        if tokens.len() != 3 { fail problem(line,"face alias region top|bottom|front|back|left|right") }
+        let alias = tokens[0]
+        identifier(alias,line)?
+        if alias == "start" || alias == "end" || !seen.insert("face:$alias") { fail problem(line,"reserved or duplicate face '$alias'") }
+        let (centre,dir) = face_centre(s,tokens[1],tokens[2],line)?
+        let key = "${name}.face.$alias"
+        let y = transform(b,dir)
+        let x = transform(b,if dir.x == 0.0 { RIGHT } else { FRONT })
+        bind_point(mut doc.vars,key,add(transform(b,centre),shift))
+        doc.faces.insert(move key,Basis { x,y,z:cross(x,y) })
+    }
+    for p in mut s.mesh.points { p = add(transform(b,p),shift) }
+    for n in mut s.mesh.normals { n = transform(b,n) }
+    for t in mut s.mesh.tangents { t = transform(b,t) }
+    if s.open_sheet { doc.paints[mat].two_sided = true }
+    let texture = doc.paints[mat].texture
+    let grain = texture == "walnut" || texture == "walnut_dyed"
+    if grain != s.grain_uv {
+        let dx = if grain { UV_SCALE } else { GRAIN }
+        let dy = if grain { UV_SCALE } else { BOARD }
+        let ux = if grain { GRAIN } else { UV_SCALE }
+        let uy = if grain { BOARD } else { UV_SCALE }
+        for uv in mut s.mesh.uv {
+            uv.u = (uv.u*dx/ux).to_f32().to_f64()
+            uv.v = (uv.v*dy/uy).to_f32().to_f64()
+        }
+    }
+    doc.vertices += s.mesh.points.len()
+    if doc.vertices > 1500000 { fail problem(line,"vertex limit exceeded") }
+    finish_mesh(mut s.mesh,name)?
+    bind_point(mut doc.vars,"${name}.start",add(transform(b,s.start),shift))
+    bind_point(mut doc.vars,"${name}.end",add(transform(b,s.end),shift))
+    let extra = if s.regions.is_empty() { "" } else {
+        ",\"extras\":{\"boneRegions\":${std.json.encode(s.regions)},\"boneQuadOwners\":${std.json.encode(s.owners)}}"
+    }
+    doc.parts.push(Part { name:name.clone(),mesh:move s.mesh,extra:move extra })
+}
+
+priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, line: u64) fails { Invalid } {
+    let mat = paint_index(doc.paints,ink,line)?
+    let clauses = body.split("|")
+    let count: u64 = 1
+    let mirror = ""
+    let indexed = false
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op == "repeat" {
+            let n = quantity(arg,doc.vars,0,line)?
+            if n < 1.0 || n > 128.0 || n != std.f64.round(n) { fail problem(line,"repeat expects an integer in 1..128") }
+            count = n.to_u64()
+            indexed = true
+        }
+        if op == "mirror" {
+            if arg != "x" && arg != "y" && arg != "z" { fail problem(line,"mirror expects x, y or z") }
+            mirror = arg.clone()
+        }
+    }
+    if doc.parts.len()+count*(if mirror.is_empty() { 1 } else { 2 }) > 512 { fail problem(line,"part limit exceeded") }
+    for i in 0..count {
+        let id = if indexed { "${name}_${i}" } else { "$name" }
+        if indexed && !doc.names.insert(id.clone()) { fail problem(line,"duplicate name $id") }
+        let index_slot = doc.vars.len()
+        if indexed { doc.vars.push(Binding { name:"i",amount:Qty { kind:0,value:i.to_f64() } }) }
+        place_shape(mut doc,id,mat,clauses,"",line)?
+        if !mirror.is_empty() {
+            let twin = "${id}_mirror"
+            if !doc.names.insert(twin.clone()) { fail problem(line,"duplicate name $twin") }
+            place_shape(mut doc,twin,mat,clauses,mirror,line)?
+        }
+        if indexed {
+            // Keep the exported anchors; retire only this instance's index.
+            doc.vars[index_slot].name = ""
+        }
+    }
+}
+
+priv fn declaration(mut doc: Document, row: str, line: u64) fails { Invalid } {
+    let kv = row.split("=")
+    if kv.len() != 2 || kv[1].trim().is_empty() { fail problem(line,"expected declaration = value") }
+    let h = words(kv[0])
+    if h.len() < 2 { fail problem(line,"expected declaration and name") }
+    let op = h[0]
+    let name = h[1]
+    let body = kv[1].trim()
+    if op == "style" && h.len() == 3 && (name == "A" || name == "C") {
+        let key = h[2]
+        identifier(key,line)?
+        if doc.current_param != key { fail problem(line,"put the style override directly after param $key") }
+        if !doc.styled.insert("$name:$key") { fail problem(line,"duplicate style override $key") }
+        let value = expression(body,doc.vars,line)?
+        for v in mut doc.vars {
+            if v.name == key {
+                if v.amount.kind != value.kind { fail problem(line,"style changes units of $key") }
+                if doc.simple == (name == "A") { v.amount = value }
+                return
+            }
+        }
+        fail problem(line,"unknown parameter '$key'")
+    }
+    doc.current_param = ""
+    if op == "range" && h.len() == 2 { check_range(name,body,doc.vars,line)?; return }
+    if op == "part" {
+        if name.len() > 96 { fail problem(line,"part name too long") }
+        for token in name.split(".") { identifier(token,line)? }
+    } else { identifier(name,line)? }
+    if !doc.names.insert(name.clone()) { fail problem(line,"duplicate name '$name'") }
+    if op == "param" && h.len() == 2 {
+        doc.current_param = name.clone()
+        let q = expression(body,doc.vars,line)?
+        doc.vars.push(Binding { name:name.clone(),amount:q })
+    } else if op == "anchor" && h.len() == 2 {
+        let p = triple(body,doc.vars,1,line)?
+        bind_point(mut doc.vars,name,p)
+    } else if op == "row" && h.len() == 2 {
+        let control = control_row(body,doc,line)?
+        doc.rows.insert(name.clone(),move control)
+    } else if op == "contour" && h.len() == 2 {
+        let ring = read_contour(body,doc.vars,line)?
+        doc.contours.insert(name.clone(),move ring)
+    } else if op == "meridian" && h.len() == 2 {
+        let curve = read_meridian(body,doc.vars,line)?
+        doc.curves.insert(name.clone(),move curve)
+    } else if op == "project" && h.len() == 2 {
+        let (lo,hi) = project_section(body,doc,line)?
+        doc.vars.push(Binding { name:"${name}.min",amount:Qty { kind:1,value:lo } })
+        doc.vars.push(Binding { name:"${name}.max",amount:Qty { kind:1,value:hi } })
+    } else if op == "profile" && h.len() == 2 {
+        let radii = body.split(",")
+        if radii.len() > 2 { fail problem(line,"profile expects one or two radii") }
+        let x = quantity(radii[0],doc.vars,1,line)?
+        let z = if radii.len() == 1 { x } else { quantity(radii[1],doc.vars,1,line)? }
+        if x <= 0.0 || z <= 0.0 { fail problem(line,"profile radii must be positive") }
+        doc.profiles.insert(name.clone(),Profile { rx:x,rz:z,line })
+    } else if op == "paint" && h.len() <= 3 {
+        define_paint(mut doc,h,body,line)?
+    } else if op == "component" && h.len() >= 3 {
+        let args: Vec<str> = []
+        for i in 2..h.len() {
+            identifier(h[i],line)?
+            if args.contains(h[i]) { fail problem(line,"duplicate argument ${h[i]}") }
+            args.push(h[i].clone())
+        }
+        let (kind,_) = command(body)
+        let shapes: Vec<str> = ["box","cylinder","sphere","cone","loft","sweep","beam","radial","loop","machine","shell","plate","form","skin","pleat"]
+        if shapes.contains(name) { fail problem(line,"component shadows built-in shape '$name'") }
+        if !shapes.contains(kind) || body.contains("|") { fail problem(line,"component requires a single shape") }
+        doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line })
+    } else if op == "part" && h.len() == 3 {
+        make_parts(mut doc,name,h[2],body,line)?
+    } else { fail problem(line,"invalid declaration '$op'") }
+}
+
+priv fn document(source: str, style: str) -> Document fails { Invalid } {
+    if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
+    let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"" }
+    let line: u64 = 0
+    let started = false
+    for raw in source.lines() {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() || row.starts_with("#") { continue }
+        if !started {
+            let h = words(row)
+            if h.len() != 2 || h[0] != "model" {
+                if row.contains("=") { fail problem(line,"expected model Name; old key=value documents need migration (see README)") }
+                fail problem(line,"expected model Name")
+            }
+            identifier(h[1],line)?
+            started = true
+            continue
+        }
+        if row.len() > 2048 { fail problem(line,"line too long") }
+        declaration(mut doc,row,line) catch {
+            Invalid { code,message } => {
+                if message.starts_with("line ") { fail Invalid { code,message } }
+                fail Invalid { code,message:"line $line: $message" }
+            },
+        }
+    }
+    if doc.parts.is_empty() { fail problem(line,"model requires at least one part") }
+    doc
+}

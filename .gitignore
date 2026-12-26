@@ -1,0 +1,24 @@
+# Local tools and builds
+.blood/
+.worktrees/
+__pycache__/
+.DS_Store
+/csbone
+*.exe
+*.zip
+*.tar.gz
+
+# Keep editable models in examples/ and write exports to out/.
+/out/
+/build/
+/dist/
+/release/
+*.glb
+*.gltf
+*.blend
+*.blend[0-9]*
+*.png
+*.exr
+*.mp4
+*.mov
+*.log

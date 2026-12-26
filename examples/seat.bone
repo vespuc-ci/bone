@@ -1,0 +1,47 @@
+model Seat
+param width = 620mm
+param depth = 570mm
+param radius = 3mm
+style A radius = 7mm
+range width = 320mm, 1000mm
+range depth = 320mm, 1000mm
+range radius = 2mm, 12mm
+
+param red = 0.69
+style A red = 0.34
+param green = 0.63
+style A green = 0.55
+param blue = 0.56
+style A blue = 0.59
+paint upholstery weave_dyed = 1,1,1,0,1
+paint welt weave_dyed = red,green,blue,0,1
+
+param power = 5.6
+style A power = 3.6
+param dip = 4mm
+style A dip = 8mm
+param level = 93mm
+param crown = 130mm
+style A crown = 178mm
+param belly = 10mm
+style A belly = 17mm
+param shoulder = 28mm
+style A shoulder = 46mm
+param damp = 0.55
+style A damp = 0.88
+param slope = 0.12
+style A slope = 0.29
+param roll = 5mm
+style A roll = 9mm
+param lift = -6mm
+style A lift = 0mm
+param folds = 1
+style A folds = 0
+param edge = shoulder + damp*level
+param follow = 1-damp
+
+# Four cubic spans, sharing the contour with the cord.
+contour outline = width, depth, power, level, dip
+meridian cushion = 0mm; 0.82,0mm,0mm,0; 1,belly,0mm,0; 1,belly,0mm,0.53; 1,belly,24mm,0.53; 1,8mm,-6mm,1; rim; 1,roll,11mm,1; 1,-15mm,edge-27mm*slope,follow; 1,-42mm,edge,follow; 1,-110mm,edge+68mm*slope,follow; 0.38,0mm,crown+lift,0; crown
+part seat.cushion upholstery = radial outline, cushion, folds
+part seat.piping welt = loop outline, radius, 0.4

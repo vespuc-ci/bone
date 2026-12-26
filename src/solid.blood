@@ -1,0 +1,466 @@
+namespace bone
+
+// General-purpose solids, authored in millimetres with the origin on the
+// base plane (y = 0..height) and x/z centred. Like seat() and sweep(), these
+// builders return mm meshes: the caller applies placement transforms and
+// only then calls finish_mesh, which converts to f32 metres and validates
+// UV winding, tangents and facing after conversion.
+
+@derive(Copy)
+priv struct Section { y: f64, rx: f64, rz: f64 }
+
+priv const UV_SCALE: f64 = 32.0
+
+priv fn geo_fin(x: f64) -> bool { std.f64.is_finite(x) }
+
+// A tangent direction guaranteed not parallel to n (n is unit length, so at
+// least one axis has |dot| <= 1/sqrt(3)); vertex() projects it onto n's plane.
+priv fn geo_any_tangent(n: Point) -> Point {
+    if std.f64.abs(n.x) <= 0.5774 { return RIGHT }
+    if std.f64.abs(n.y) <= 0.5774 { return UP }
+    FRONT
+}
+
+priv fn geo_vertex(mut m: Mesh, p: Point, n: Point, u: f64, v: f64, sign: f64, du: Point) {
+    vertex(mut m, p, n, UV { u, v, sign }, du)
+}
+
+// Flat fan cap in a horizontal plane, centred on the axis. Rim points run
+// counter-clockwise seen from above (+x toward +z). Planar (x,z) UVs keep
+// the cap texel density consistent with the side walls.
+priv fn geo_cap_y(mut m: Mesh, rim: Vec<Point>, up: bool) {
+    let n = if up { UP } else { mul(UP, -1.0) }
+    let sign = if up { -1.0 } else { 1.0 }
+    let count = rim.len()
+    let center = m.points.len()
+    geo_vertex(mut m, xyz(0.0, rim[0].y, 0.0), n, 0.0, 0.0, sign, RIGHT)
+    for p in rim {
+        geo_vertex(mut m, p, n, p.x/UV_SCALE, p.z/UV_SCALE, sign, RIGHT)
+    }
+    for i in 0..count {
+        let a = center+1+i
+        let b = center+1+(i+1)%count
+        if up { triangle(mut m, center, b, a) } else { triangle(mut m, center, a, b) }
+    }
+}
+
+// Surface of revolution about Y from a (y, radius) profile, capped at both
+// ends. Every profile radius must be positive; the cone apex is built
+// separately in geo_cone_mesh.
+priv fn geo_revolve(profile: Vec<(f64, f64)>, mat: u64) -> Mesh {
+    let seg: u64 = 48
+    let rows = profile.len()
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    // Per-ring (radial, y) normals from the profile tangent, smoothed at joints.
+    let distance = 0.0
+    let span = TAU*profile[rows/2].1/UV_SCALE
+    for j in 0..rows {
+        if j > 0 { distance += length(xyz(profile[j].1-profile[j-1].1, profile[j].0-profile[j-1].0, 0.0)) }
+        let v = distance/UV_SCALE
+        let lo = if j == 0 { 0 } else { j-1 }
+        let hi = if j+1 == rows { rows-1 } else { j+1 }
+        let dr = profile[hi].1-profile[lo].1
+        let dy = profile[hi].0-profile[lo].0
+        let ln = std.f64.sqrt(dr*dr+dy*dy)
+        let nrad = dy/ln
+        let ny = -dr/ln
+        for i in 0..=seg {
+            let a = TAU*i.to_f64()/seg.to_f64()
+            let c = std.f64.cos(a)
+            let s = std.f64.sin(a)
+            let p = xyz(profile[j].1*c, profile[j].0, profile[j].1*s)
+            let n = xyz(nrad*c, ny, nrad*s)
+            geo_vertex(mut mesh, p, n, span*i.to_f64()/seg.to_f64(), v, -1.0, xyz(-s, 0.0, c))
+        }
+    }
+    for j in 1..rows { strip(mut mesh, (j-1)*(seg+1), seg) }
+    let rim0: Vec<Point> = []
+    let rim1: Vec<Point> = []
+    for i in 0..seg {
+        let a = TAU*i.to_f64()/seg.to_f64()
+        let c = std.f64.cos(a)
+        let s = std.f64.sin(a)
+        rim0.push(xyz(profile[0].1*c, profile[0].0, profile[0].1*s))
+        rim1.push(xyz(profile[rows-1].1*c, profile[rows-1].0, profile[rows-1].1*s))
+    }
+    geo_cap_y(mut mesh, rim0, false)
+    geo_cap_y(mut mesh, rim1, true)
+    mesh
+}
+
+// Rounded-rectangle outline. Keep the terminal rings distinct even where
+// the inset reaches the corner radius; sharp boxes use six flat faces.
+priv fn geo_box_outline(hx: f64, hz: f64, cr_in: f64) -> Vec<Point> {
+    let cr = if cr_in > 0.0 { cr_in } else { std.num.min(0.05,0.1*std.num.min(hx,hz)) }
+    let cx = hx-cr
+    let cz = hz-cr
+    let pts: Vec<Point> = []
+    for q in 0..4 {
+        let sx = if q == 0 || q == 3 { 1.0 } else { -1.0 }
+        let sz = if q < 2 { 1.0 } else { -1.0 }
+        for i in 0..9 {
+            let a = TAU*0.25*(q.to_f64()+i.to_f64()/8.0)
+            pts.push(xyz(sx*cx+cr*std.f64.cos(a), 0.0, sz*cz+cr*std.f64.sin(a)))
+        }
+    }
+    pts
+}
+
+priv fn geo_cylinder_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    if dims.len() != 3 {
+        fail Invalid { code: "E_GEOMETRY", message: "cylinder: expected [radius, height, bevel]" }
+    }
+    let r = dims[0]
+    let h = dims[1]
+    let b = dims[2]
+    if !geo_fin(r) || !geo_fin(h) || !geo_fin(b) || r <= 0.0 || h <= 0.0 || b < 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "cylinder: radius and height must be positive, bevel non-negative" }
+    }
+    if b >= r || 2.0*b >= h {
+        fail Invalid { code: "E_GEOMETRY", message: "cylinder: bevel $b mm does not fit radius $r mm or height $h mm" }
+    }
+    if b == 0.0 {
+        geo_revolve([(0.0, r), (h, r)], mat)
+    } else {
+        let rows: Vec<(f64,f64)> = []
+        for i in 0..=5 {
+            let a = TAU*0.25*i.to_f64()/5.0
+            rows.push((b*(1.0-std.f64.cos(a)),r-b+b*std.f64.sin(a)))
+        }
+        for i in 0..=5 {
+            let a = TAU*0.25*(5.0-i.to_f64())/5.0
+            rows.push((h-b*(1.0-std.f64.cos(a)),r-b+b*std.f64.sin(a)))
+        }
+        geo_revolve(rows,mat)
+    }
+}
+
+priv fn geo_cone_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    if dims.len() != 3 {
+        fail Invalid { code: "E_GEOMETRY", message: "cone: expected [baseRadius, topRadius, height]" }
+    }
+    let base = dims[0]
+    let top = dims[1]
+    let h = dims[2]
+    if !geo_fin(base) || !geo_fin(top) || !geo_fin(h) || base <= 0.0 || top < 0.0 || h <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "cone: base radius and height must be positive, top radius non-negative" }
+    }
+    if top > 0.0 {
+        return geo_revolve([(0.0, base), (h, top)], mat)
+    }
+    // Apex: one slant-normal vertex per segment, so every fan triangle faces
+    // its own shading normals.
+    let seg: u64 = 48
+    let ln = length(xyz(base, h, 0.0))
+    let nrad = h/ln
+    let ny = base/ln
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    for i in 0..=seg {
+        let a = TAU*i.to_f64()/seg.to_f64()
+        let c = std.f64.cos(a)
+        let s = std.f64.sin(a)
+        geo_vertex(mut mesh, xyz(base*c, 0.0, base*s), xyz(nrad*c, ny, nrad*s), base*a/UV_SCALE, 0.0, -1.0, xyz(-s, 0.0, c))
+    }
+    for i in 0..seg {
+        let a = TAU*(i.to_f64()+0.5)/seg.to_f64()
+        let c = std.f64.cos(a)
+        let s = std.f64.sin(a)
+        geo_vertex(mut mesh, xyz(0.0, h, 0.0), xyz(nrad*c, ny, nrad*s), base*a/UV_SCALE, ln/UV_SCALE, -1.0, xyz(-s, 0.0, c))
+    }
+    for i in 0..seg { triangle(mut mesh, i, seg+1+i, i+1) }
+    let rim: Vec<Point> = []
+    for i in 0..seg {
+        let a = TAU*i.to_f64()/seg.to_f64()
+        rim.push(xyz(base*std.f64.cos(a), 0.0, base*std.f64.sin(a)))
+    }
+    geo_cap_y(mut mesh, rim, false)
+    mesh
+}
+
+priv fn geo_sphere_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    if dims.len() != 1 {
+        fail Invalid { code: "E_GEOMETRY", message: "sphere: expected [radius]" }
+    }
+    let r = dims[0]
+    if !geo_fin(r) || r <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "sphere: radius must be positive" }
+    }
+    let seg: u64 = 48
+    let lat: u64 = 24
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    let center = xyz(0.0, r, 0.0)
+    geo_vertex(mut mesh, xyz(0.0, 0.0, 0.0), mul(UP, -1.0), 0.5, 0.0, -1.0, geo_any_tangent(mul(UP, -1.0)))
+    for j in 1..lat {
+        let a = TAU*0.5*j.to_f64()/lat.to_f64()
+        let y = r*(1.0-std.f64.cos(a))
+        let rad = r*std.f64.sin(a)
+        for i in 0..=seg {
+            let t = TAU*i.to_f64()/seg.to_f64()
+            let c = std.f64.cos(t)
+            let s = std.f64.sin(t)
+            let p = xyz(rad*c, y, rad*s)
+            geo_vertex(mut mesh, p, unit(sub(p, center)), i.to_f64()/seg.to_f64(), j.to_f64()/lat.to_f64(), -1.0, xyz(-s, 0.0, c))
+        }
+    }
+    let tpole = mesh.points.len()
+    geo_vertex(mut mesh, xyz(0.0, 2.0*r, 0.0), UP, 0.5, 1.0, -1.0, geo_any_tangent(UP))
+    let ring1 = 1
+    for i in 0..seg { triangle(mut mesh, 0, ring1+i, ring1+i+1) }
+    for j in 1..(lat-1) { strip(mut mesh, 1+(j-1)*(seg+1), seg) }
+    let lastring = 1+(lat-2)*(seg+1)
+    for i in 0..seg { triangle(mut mesh, tpole, lastring+i+1, lastring+i) }
+    mesh
+}
+
+priv fn flat_box(w: f64, h: f64, d: f64, mat: u64) -> Mesh {
+    let mesh = Mesh { points:[],normals:[],indices:[],uv:[],tangents:[],material:mat }
+    let axes = [RIGHT,UP,FRONT]
+    let sizes = [w,h,d]
+    for i in 0..3 {
+        let a = (i+1)%3
+        let b = (i+2)%3
+        for side in 0..2 {
+            let n = mul(axes[i],if side == 0 { 1.0 } else { -1.0 })
+            let center = add(mul(UP,h*0.5),mul(n,sizes[i]*0.5))
+            let v = cross(n,axes[a])
+            let k = mesh.points.len()
+            for j in 0..4 {
+                let x = (j%2).to_f64()
+                let y = (j/2).to_f64()
+                let p = add(center,add(mul(axes[a],(x-0.5)*sizes[a]),mul(v,(y-0.5)*sizes[b])))
+                geo_vertex(mut mesh,p,n,x*sizes[a]/UV_SCALE,y*sizes[b]/UV_SCALE,1.0,axes[a])
+            }
+            triangle(mut mesh,k,k+1,k+2)
+            triangle(mut mesh,k+1,k+3,k+2)
+        }
+    }
+    mesh
+}
+
+priv fn geo_box_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    if dims.len() != 4 {
+        fail Invalid { code: "E_GEOMETRY", message: "box: expected [width, height, depth, bevel]" }
+    }
+    let w = dims[0]
+    let h = dims[1]
+    let d = dims[2]
+    let b = dims[3]
+    if !geo_fin(w) || !geo_fin(h) || !geo_fin(d) || !geo_fin(b) || w <= 0.0 || h <= 0.0 || d <= 0.0 || b < 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "box: width, height and depth must be positive, bevel non-negative" }
+    }
+    if b >= w*0.5 || b >= d*0.5 || 2.0*b >= h {
+        fail Invalid { code: "E_GEOMETRY", message: "box: bevel $b mm does not fit width $w mm, depth $d mm or height $h mm" }
+    }
+    // Profile rings (y, inset from the full half-extents): a quarter round
+    // over each end edge, straight band between. bevel 0 stays a sharp box.
+    let ys: Vec<f64> = []
+    let insets: Vec<f64> = []
+    if b == 0.0 { return flat_box(w,h,d,mat) }
+    {
+        let kb: u64 = 4
+        for s in 0..=kb {
+            let a = TAU*0.25*s.to_f64()/kb.to_f64()
+            ys.push(b*(1.0-std.f64.cos(a)))
+            insets.push(b*(1.0-std.f64.sin(a)))
+        }
+        for k in 0..=kb {
+            let s = kb-k
+            let a = TAU*0.25*s.to_f64()/kb.to_f64()
+            ys.push(h-b*(1.0-std.f64.cos(a)))
+            insets.push(b*(1.0-std.f64.sin(a)))
+        }
+    }
+    let rows = ys.len()
+    let cols: u64 = 36
+    // Flat grid of ring points, then smooth normals by finite differences.
+    let grid: Vec<Point> = []
+    for j in 0..rows {
+        let outline = geo_box_outline(w*0.5-insets[j], d*0.5-insets[j], std.num.max(b*0.025,b-insets[j]))
+        for p in outline { grid.push(xyz(p.x, ys[j], p.z)) }
+    }
+    grid_mesh(grid,rows,cols,mat)
+}
+
+// Keep U fixed along each column; measure arc length on the middle ring.
+priv fn grid_mesh(grid: Vec<Point>, rows: u64, cols: u64, mat: u64) -> Mesh {
+    let arc: Vec<f64> = [0.0]
+    let middle = (rows/2)*cols
+    for i in 0..cols {
+        let next = arc[i] + length(sub(grid[middle+(i+1)%cols],grid[middle+i]))
+        arc.push(next)
+    }
+    let distance = 0.0
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    for j in 0..rows {
+        if j > 0 { distance += length(sub(grid[j*cols],grid[(j-1)*cols])) }
+        let jlo = if j == 0 { 0 } else { j-1 }
+        let jhi = if j+1 == rows { rows-1 } else { j+1 }
+        for i in 0..=cols {
+            let c = i%cols
+            let along = sub(grid[jhi*cols+c], grid[jlo*cols+c])
+            let around = sub(grid[j*cols+(c+1)%cols], grid[j*cols+(c+cols-1)%cols])
+            geo_vertex(mut mesh, grid[j*cols+c], unit(cross(along, around)), arc[i]/UV_SCALE, distance/UV_SCALE, -1.0, around)
+        }
+    }
+    for j in 1..rows { strip(mut mesh, (j-1)*(cols+1), cols) }
+    let rim0: Vec<Point> = []
+    let rim1: Vec<Point> = []
+    for i in 0..cols {
+        rim0.push(grid[i])
+        rim1.push(grid[(rows-1)*cols+i])
+    }
+    geo_cap_y(mut mesh, rim0, false)
+    geo_cap_y(mut mesh, rim1, true)
+    mesh
+}
+
+priv fn solid(kind: str, dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    if kind == "cylinder" { return geo_cylinder_mesh(dims, mat)? }
+    if kind == "box" { return geo_box_mesh(dims, mat)? }
+    if kind == "sphere" { return geo_sphere_mesh(dims, mat)? }
+    if kind == "cone" { return geo_cone_mesh(dims, mat)? }
+    fail Invalid { code: "E_GEOMETRY", message: "solid: unknown kind $kind" }
+}
+
+// Capped elliptical loft through increasing-y sections.
+priv fn sections(rings: Vec<Section>, mat: u64) -> Mesh fails { Invalid } {
+    let rows = rings.len()
+    if rows < 2 {
+        fail Invalid { code: "E_GEOMETRY", message: "sections: at least two sections required" }
+    }
+    for j in 0..rows {
+        let s = rings[j]
+        if !geo_fin(s.y) || !geo_fin(s.rx) || !geo_fin(s.rz) || s.rx <= 0.0 || s.rz <= 0.0 {
+            fail Invalid { code: "E_GEOMETRY", message: "sections: section $j has invalid or non-positive radii" }
+        }
+        if j > 0 && !(s.y > rings[j-1].y) {
+            fail Invalid { code: "E_GEOMETRY", message: "sections: y must increase strictly (section $j)" }
+        }
+    }
+    let seg: u64 = 48
+    let grid: Vec<Point> = []
+    for j in 0..rows {
+        let s = rings[j]
+        for i in 0..seg {
+            let a = TAU*i.to_f64()/seg.to_f64()
+            grid.push(xyz(s.rx*std.f64.cos(a), s.y, s.rz*std.f64.sin(a)))
+        }
+    }
+    grid_mesh(grid,rows,seg,mat)
+}
+
+// End cap for the tube, in the ring frame (naxis, baxis) = (N, B). The ring
+// points run offset = cos*N - sin*B, so the start cap winds origin->i->i+1.
+priv fn geo_cap_frame(mut m: Mesh, center: Point, rim: Vec<Point>, naxis: Point, baxis: Point, normal: Point, start: bool) {
+    let sign = if start { -1.0 } else { 1.0 }
+    let count = rim.len()
+    let cidx = m.points.len()
+    geo_vertex(mut m, center, normal, 0.0, 0.0, sign, naxis)
+    for p in rim {
+        let d = sub(p, center)
+        geo_vertex(mut m, p, normal, dot(d, naxis)/UV_SCALE, dot(d, baxis)/UV_SCALE, sign, naxis)
+    }
+    for i in 0..count {
+        let a = cidx+1+i
+        let b = cidx+1+(i+1)%count
+        if start { triangle(mut m, cidx, a, b) } else { triangle(mut m, cidx, b, a) }
+    }
+}
+
+// Sweep a circular section along a 2-point straight or 4-point cubic path.
+// Frames are parallel-transported so the seam does not twist; a bend whose
+// radius of curvature is not larger than the tube radius is rejected.
+priv fn tube(path: Vec<Point>, radius: f64, mat: u64) -> Mesh fails { Invalid } {
+    let n = path.len()
+    if n != 2 && n != 4 {
+        fail Invalid { code: "E_GEOMETRY", message: "tube: path needs 2 or 4 points, got $n" }
+    }
+    if !geo_fin(radius) || radius <= 0.0 {
+        fail Invalid { code: "E_GEOMETRY", message: "tube: radius must be positive" }
+    }
+    for p in path {
+        if !geo_fin(p.x) || !geo_fin(p.y) || !geo_fin(p.z) {
+            fail Invalid { code: "E_GEOMETRY", message: "tube: path point is not finite" }
+        }
+    }
+    let straight = n == 2
+    let samples: u64 = if straight { 2 } else { 129 }
+    let centers: Vec<Point> = []
+    for k in 0..samples {
+        let t = k.to_f64()/(samples-1).to_f64()
+        if straight {
+            centers.push(add(mul(path[0], 1.0-t), mul(path[1], t)))
+        } else {
+            centers.push(cubic(path[0], path[1], path[2], path[3], t))
+        }
+    }
+    // Reject zero-length steps and bound curvature on each cubic interval.
+    for k in 1..samples {
+        if length(sub(centers[k], centers[k-1])) <= 0.0 {
+            fail Invalid { code: "E_GEOMETRY", message: "tube: path degenerates at sample $k" }
+        }
+    }
+    if !straight {
+        let v0 = mul(sub(path[1],path[0]),3.0)
+        let v1 = mul(sub(path[2],path[1]),3.0)
+        let v2 = mul(sub(path[3],path[2]),3.0)
+        let a0 = mul(sub(v1,v0),2.0)
+        let jerk = sub(mul(sub(v2,v1),2.0),a0)
+        let dt = 1.0/(samples-1).to_f64()
+        for k in 0..(samples-1) {
+            let t = (k.to_f64()+0.5)*dt
+            let v = add(v0,mul(add(a0,mul(jerk,0.5*t)),t))
+            let acc = add(a0,mul(jerk,t))
+            let da = length(jerk)*dt*0.5
+            let dv = (length(acc)+da)*dt*0.5
+            let speed = length(v)-dv
+            let upper = length(cross(v,acc))+dv*(length(acc)+da)+length(v)*da
+            if speed <= 0.0 || upper*radius >= speed*speed*speed {
+                fail Invalid { code: "E_GEOMETRY", message: "tube: cusp or bend too tight for radius $radius mm" }
+            }
+        }
+    }
+    // Use every other cubic sample for the ring frames.
+    let rings: u64 = if straight { 2 } else { 65 }
+    let step: u64 = (samples-1)/(rings-1)
+    let seg: u64 = 32
+    let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
+    let first_n = xyz(0.0, 0.0, 0.0)
+    let first_b = xyz(0.0, 0.0, 0.0)
+    let arc = 0.0
+    for r in 0..rings {
+        let k = r*step
+        let prev = if k == 0 { centers[0] } else { centers[k-1] }
+        let next = if k+1 == samples { centers[samples-1] } else { centers[k+1] }
+        let tang = unit(sub(next, prev))
+        if r == 0 {
+            let axis = geo_any_tangent(tang)
+            first_n = unit(sub(axis, mul(tang, dot(axis, tang))))
+        }
+        if r > 0 { arc += length(sub(centers[k], centers[k-step])) }
+        let nrm = if r == 0 { first_n } else { unit(sub(first_n, mul(tang, dot(first_n, tang)))) }
+        let bin = cross(tang, nrm)
+        if r == 0 { first_b = bin }
+        // Parallel transport: carry the previous ring normal across the step.
+        first_n = nrm
+        let center = centers[k]
+        for i in 0..=seg {
+            let a = TAU*i.to_f64()/seg.to_f64()
+            let c = std.f64.cos(a)
+            let s = std.f64.sin(a)
+            let off = add(mul(nrm, c), mul(bin, -s))
+            geo_vertex(mut mesh, add(center, mul(off, radius)), off, a*radius/UV_SCALE, arc/UV_SCALE, -1.0, add(mul(nrm, -s), mul(bin, -c)))
+        }
+    }
+    for r in 1..rings { strip(mut mesh, (r-1)*(seg+1), seg) }
+    let rim0: Vec<Point> = []
+    let rim1: Vec<Point> = []
+    for i in 0..seg {
+        rim0.push(mesh.points[i])
+        rim1.push(mesh.points[(rings-1)*(seg+1)+i])
+    }
+    geo_cap_frame(mut mesh, centers[0], rim0, first_b, cross(unit(sub(centers[1], centers[0])), first_b), mul(unit(sub(centers[1], centers[0])), -1.0), true)
+    let last_axis = unit(sub(centers[samples-1], centers[samples-2]))
+    geo_cap_frame(mut mesh, centers[samples-1], rim1, first_n, cross(last_axis,first_n), last_axis, false)
+    mesh
+}

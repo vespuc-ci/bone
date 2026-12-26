@@ -1,0 +1,172 @@
+namespace bone
+
+priv struct ControlRow { line: u64, points: Vec<Point> }
+priv struct Net {
+    pts: Vec<Point>, cols: u64, rows: u64, closed: bool,
+    ridges: Vec<u64> = [], holes: Set<u64> = Set.new()
+}
+
+priv fn control_row(body: str, doc: Document, line: u64) -> ControlRow fails { Invalid } {
+    let fields = body.split(";")
+    let pts: Vec<Point> = []
+    let (cmd,name) = command(fields[0])
+    if cmd == "copy" {
+        if fields.len() != 3 { fail problem(line,"copy row; scaleX,scaleY,scaleZ; dx,dy,dz") }
+        let .Some(r) = doc.rows.get_view(name) else { fail problem(line,"unknown row $name") }
+        let s = triple(fields[1],doc.vars,0,line)?
+        let d = triple(fields[2],doc.vars,1,line)?
+        for p in r.points { pts.push(add(xyz(p.x*s.x,p.y*s.y,p.z*s.z),d)) }
+    } else {
+        if fields.len() < 2 || fields.len() > 64 { fail problem(line,"row needs 2..64 points") }
+        for f in fields { pts.push(point_ref(f,doc.vars,line)?) }
+    }
+    ControlRow { line, points:move pts }
+}
+
+// Tensor product cubic B-spline subdivision. Old controls move under the
+// 1:6:1 mask; inserted edge points bisect each span. Ends are interpolated.
+priv fn refine(a: Point, b: Point, c: Point, odd: bool, fixed: bool) -> Point {
+    if odd { return mul(add(b,c),0.5) }
+    if fixed { return b }
+    mul(add(add(a,c),mul(b,6.0)),0.125)
+}
+
+priv fn subdivide(mut net: Net) {
+    let n = net.cols
+    let m = net.rows
+    let w = if net.closed { 2*n } else { 2*n-1 }
+    let middle: Vec<Point> = []
+    for j in 0..m {
+        let start = j*n
+        for i in 0..w {
+            let k = i/2
+            let fixed = !net.closed && (k == 0 || k+1 == n)
+            middle.push(refine(net.pts[start+(k+n-1)%n],net.pts[start+k],net.pts[start+(k+1)%n],i%2 == 1,fixed))
+        }
+    }
+    let result: Vec<Point> = []
+    for j in 0..(2*m-1) {
+        let k = j/2
+        let fixed = k == 0 || k+1 == m || net.ridges.contains(k)
+        for i in 0..w {
+            result.push(refine(middle[((k+m-1)%m)*w+i],middle[k*w+i],middle[((k+1)%m)*w+i],j%2 == 1,fixed))
+        }
+    }
+    for r in mut net.ridges { r = 2*r }
+    net.pts = move result
+    net.cols = w
+    net.rows = 2*m-1
+}
+
+priv fn skin_grid(args: str, doc: Document, vars: Vec<Binding>, line: u64) -> Net fails { Invalid } {
+    let f = args.split(",")
+    if f.len() < 4 || f.len() > 66 || (f[0].trim() != "open" && f[0].trim() != "closed") { fail problem(line,"skin open|closed, levels, row, row, ... (2..64 rows)") }
+    let level = whole(f[1],vars,0,6,line)?
+    let net = Net { pts:[], cols:0, rows:f.len()-2, closed:f[0].trim() == "closed" }
+    for j in 0..net.rows {
+        let field = f[j+2].trim()
+        let sharp = field.starts_with("!")
+        let name = if sharp { field[1..field.len()].trim() } else { field.clone() }
+        let .Some(row) = doc.rows.get_view(name) else { fail problem(line,"unknown row '$name'") }
+        if row.line >= line { fail problem(line,"declare row '$name' before use") }
+        if j == 0 { net.cols = row.points.len() }
+        if row.points.len() != net.cols || (net.closed && net.cols < 3) { fail problem(line,"incompatible control row '$name'") }
+        if sharp && j > 0 && j+1 < net.rows { net.ridges.push(j) }
+        for p in row.points { net.pts.push(p) }
+    }
+    let factor: u64 = 1
+    for step in 0..level { factor = factor*2 }
+    let cap: u64 = if net.closed { 2 } else { 0 }
+    let estimate = (net.cols*factor+2)*((net.rows-1)*factor+1+net.ridges.len()+cap)
+    if estimate+doc.vertices > 1500000 { fail problem(line,"subdivision exceeds vertex budget") }
+    for step in 0..level { subdivide(mut net) }
+    net
+}
+
+priv fn row_center(net: Net, j: u64) -> Point {
+    let p = xyz(0.0,0.0,0.0)
+    for i in 0..net.cols { p = add(p,net.pts[j*net.cols+i]) }
+    mul(p,1.0/net.cols.to_f64())
+}
+
+// At the return of a rolled edge a long face and a sub-mm face can
+// meet. Bisect the directions, not the lengths of the neighboring spans.
+priv fn surface_axis(p: Vec<Point>, l: u64, k: u64, r: u64, line: u64) -> Point fails { Invalid } {
+    let a = sub(p[k],p[l])
+    let b = sub(p[r],p[k])
+    if (l != k && length(a) < 1.0e-10) || (r != k && length(b) < 1.0e-10) { fail problem(line,"collapsed surface edge at $k") }
+    if l == k { return unit(b) }
+    if r == k { return unit(a) }
+    add(unit(a),unit(b))
+}
+
+// Each UV seam and each crease has two draw vertices but one position.
+priv fn skin_band(mut mesh: Mesh, net: Net, first: u64, last: u64, line: u64) fails { Invalid } {
+    let n = net.cols
+    let w = if net.closed { n+1 } else { n }
+    let ids: Vec<u64> = []
+    for j in first..=last {
+        for i in 0..w {
+            let k = j*n+i%n
+            if net.holes.contains(k) { ids.push(std.u64.MAX); continue }
+            let l = if i == 0 && !net.closed { k } else { j*n+(i+n-1)%n }
+            let r = if i+1 == n && !net.closed { k } else { j*n+(i+1)%n }
+            let lo = if j == first { k } else { k-n }
+            let hi = if j == last { k } else { k+n }
+            // A perforation must not contribute ghost samples to the visible frame.
+            if net.holes.contains(l) { l = k }
+            if net.holes.contains(r) { r = k }
+            if net.holes.contains(lo) { lo = k }
+            if net.holes.contains(hi) { hi = k }
+            let du = surface_axis(net.pts,l,k,r,line)?
+            let dv = surface_axis(net.pts,lo,k,hi,line)?
+            let normal = cross(du,dv)
+            if length(normal) < 1.0e-10 { fail problem(line,"degenerate surface at column $i row $j") }
+            ids.push(mesh.points.len())
+            geo_vertex(mut mesh,net.pts[k],unit(normal),i.to_f64()/(w-1).to_f64(),j.to_f64()/(net.rows-1).to_f64(),1.0,du)
+        }
+    }
+    for j in 0..(last-first) {
+        for i in 0..(w-1) {
+            let a = j*w+i
+            let b = a+w
+            if ids[a] == std.u64.MAX || ids[a+1] == std.u64.MAX || ids[b] == std.u64.MAX || ids[b+1] == std.u64.MAX { continue }
+            triangle(mut mesh,ids[a],ids[a+1],ids[b])
+            triangle(mut mesh,ids[a+1],ids[b+1],ids[b])
+        }
+    }
+}
+
+priv fn close_row(mut mesh: Mesh, net: Net, j: u64, center: Point, line: u64) fails { Invalid } {
+    let rim = net.pts.slice(j*net.cols,(j+1)*net.cols)
+    let normal = xyz(0.0,0.0,0.0)
+    for i in 0..net.cols { normal = add(normal,cross(sub(rim[i],center),sub(rim[(i+1)%net.cols],center))) }
+    if length(normal) < 1.0e-10 { fail problem(line,"cannot cap this boundary") }
+    let axis = unit(normal)
+    let x = unit(cross(geo_any_tangent(axis),axis))
+    // geo_cap_frame expects a clockwise rim relative to its local axes.
+    geo_cap_frame(mut mesh,center,rim,x,cross(x,axis),if j == 0 { mul(axis,-1.0) } else { axis },j != 0)
+}
+
+priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let terms = args.split(";")
+    if terms.len() > 49 { fail problem(line,"at most 48 local operations") }
+    let net = if kind == "skin" { skin_grid(terms[0],doc,vars,line)? } else { pleat_grid(terms[0],vars,doc.vertices,line)? }
+    let ops: Vec<Stroke> = []
+    for k in 1..terms.len() { ops.push(stroke(terms[k],vars,line)?) }
+    for p in mut net.pts {
+        let rest = p
+        for op in ops { p = sculpt(rest,p,op) }
+    }
+    let mesh = Mesh { points:[], normals:[], indices:[], uv:[], tangents:[], material:mat }
+    let start = row_center(net,0)
+    let end = row_center(net,net.rows-1)
+    let first: u64 = 0
+    for last in net.ridges { skin_band(mut mesh,net,first,last,line)?; first = last }
+    skin_band(mut mesh,net,first,net.rows-1,line)?
+    if net.closed {
+        close_row(mut mesh,net,0,start,line)?
+        close_row(mut mesh,net,net.rows-1,end,line)?
+    }
+    Shape { mesh:move mesh,start,end,open_sheet:!net.closed }
+}

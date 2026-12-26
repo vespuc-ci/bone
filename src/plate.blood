@@ -1,0 +1,55 @@
+namespace bone
+
+// Constant plan corner centres. Each end has its own radius (+) or 45 degree
+// chamfer (-). Split shading at the chamfers, not at the roll tangencies.
+priv fn edge_plate(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+    let w = dims[0]
+    let h = dims[1]
+    let d = dims[2]
+    let r = dims[3]
+    let low = std.f64.abs(dims[4])
+    let high = std.f64.abs(dims[5])
+    if r <= std.num.max(low,high) || 2.0*r >= std.num.min(w,d) || low+high >= h {
+        fail Invalid { code:"E_EDGE",message:"plate: edge sizes must fit height and be smaller than the corner radius; corner must fit width and depth" }
+    }
+    let m = Mesh { points:[],normals:[],indices:[],uv:[],tangents:[],material:mat }
+    let outline = geo_box_outline(w*0.5,d*0.5,r)
+    let count = outline.len()
+    let arc: Vec<f64> = [0.0]
+    for i in 0..count { arc.push(arc[i]+length(sub(outline[(i+1)%count],outline[i]))) }
+    let path = 0.0
+    let prev = xyz(0.0,0.0,0.0)
+    for band in 0..3 {
+        let size = if band == 0 { dims[4] } else if band == 2 { dims[5] } else { 0.0 }
+        if band != 1 && size == 0.0 { continue }
+        let steps: u64 = if size > 0.0 { 6 } else { 1 }
+        let sign = if band == 0 { -1.0 } else { 1.0 }
+        for j in 0..=steps {
+            let t = (if band == 0 { steps-j } else { j }).to_f64()/steps.to_f64()
+            let angle = t*TAU*0.25
+            let normal_angle = if size < 0.0 { TAU*0.125 } else if size == 0.0 { 0.0 } else { angle }
+            let inset = if size < 0.0 { -size*t } else { size*(1.0-std.f64.cos(angle)) }
+            let rise = if size < 0.0 { -size*t } else { size*std.f64.sin(angle) }
+            let y = if band == 0 { low-rise } else if band == 2 { h-high+rise } else if j == 0 { low } else { h-high }
+            let here = xyz(inset,y,0.0)
+            if j > 0 { path += length(sub(here,prev)) }
+            prev = here
+            let base = m.points.len()
+            for i in 0..=count {
+                let k = i%count
+                let a = TAU*0.25*((k/9).to_f64()+(k%9).to_f64()/8.0)
+                let radial = xyz(std.f64.cos(a),0.0,std.f64.sin(a))
+                let p = add(sub(outline[k],mul(radial,inset)),mul(UP,y))
+                let normal = add(mul(radial,std.f64.cos(normal_angle)),mul(UP,sign*std.f64.sin(normal_angle)))
+                geo_vertex(mut m,p,normal,arc[i]/UV_SCALE,path/UV_SCALE,-1.0,cross(radial,UP))
+            }
+            if j > 0 { strip(mut m,base-(count+1),count) }
+        }
+    }
+    let last = m.points.len()-count-1
+    let bottom = m.points.slice(0,count)
+    let top = m.points.slice(last,last+count)
+    geo_cap_y(mut m,bottom,false)
+    geo_cap_y(mut m,top,true)
+    m
+}

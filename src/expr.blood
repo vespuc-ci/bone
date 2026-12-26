@@ -1,0 +1,257 @@
+namespace bone
+
+// Unit-aware scalar expressions for the document DSL (06.1 unit 1).
+//
+// Values are Qty { value, kind } with kind 0 = scalar, 1 = length (mm),
+// 2 = angle (deg). Grammar, loosest binding first:
+//
+//   sum     := term (("+" | "-") term)*
+//   term    := factor (("*" | "/") factor)*
+//   factor  := ("+" | "-") factor | primary
+//   primary := number | name | "(" sum ")" | ("sin" | "cos") "(" sum ")"
+//
+// Numbers are decimal literals with an optional unit suffix: "mm", "cm"
+// and "m" scale to millimetres; "deg" is an angle; no suffix is a scalar.
+// Names may be dotted ("foo.top.x") and resolve against Binding entries
+// supplied by the caller; the latest matching binding wins.
+// sin/cos take a deg angle and return a scalar.
+//
+// Kind rules: addition/subtraction need equal kinds. Multiplication
+// allows at most one measured operand (scalar*length, scalar*angle).
+// Division allows scalar divisors, and same-kind measured operands give
+// a scalar (mm/mm, deg/deg). Division by zero is rejected.
+//
+// Every failure is Invalid { code: "E_EXPR", message: "line N: ..." }.
+// Inputs over EXPR_MAX_LEN bytes, or nested deeper than EXPR_MAX_DEPTH
+// (parentheses, unary signs, sin/cos arguments), are rejected up front.
+// A number directly followed by "e"/"E" and digits reads as a decimal
+// exponent, so "2e3" is 2000, not 2 * e3. The names "sin"/"cos" call the
+// functions only when "(" follows; otherwise they resolve as variables.
+
+@derive(Copy)
+priv struct Qty { value: f64, kind: u64 }
+
+priv struct Binding { name: str, amount: Qty }
+
+priv const EXPR_MAX_LEN: u64 = 1024
+priv const EXPR_MAX_DEPTH: u64 = 64
+priv const EXPR_DEG_TO_RAD: f64 = 0.017453292519943295
+
+priv struct ExprCursor { text: str, line: u64, pos: u64 }
+
+priv fn expr_error(line: u64, detail: str) -> Invalid {
+    Invalid { code: "E_EXPR", message: "line $line: $detail" }
+}
+
+priv fn expr_kind_label(kind: u64) -> str {
+    match kind {
+        0 => "scalar",
+        1 => "length",
+        2 => "angle",
+        _ => "?",
+    }
+}
+
+priv fn expr_checked(q: Qty, line: u64) -> Qty fails { Invalid } {
+    if !std.f64.is_finite(q.value) { fail expr_error(line, "result is not finite") }
+    if q.kind > 2 { fail expr_error(line, "invalid quantity kind") }
+    q
+}
+
+// Byte classes. Digits 48..57, "A".."Z" 65..90, "a".."z" 97..122,
+// "_" 95, "." 46, "+" 43, "-" 45, "*" 42, "/" 47, "(" 40, ")" 41,
+// space 32, tab 9, newline 10, carriage return 13.
+priv fn expr_is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn expr_is_alpha(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+priv fn expr_is_ident_start(c: u8) -> bool { expr_is_alpha(c) || c == 95 }
+
+priv fn expr_is_ident_char(c: u8) -> bool {
+    expr_is_alpha(c) || expr_is_digit(c) || c == 95 || c == 46
+}
+
+priv fn expr_is_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+priv fn expr_skip_ws(mut p: ExprCursor) {
+    while p.pos < p.text.len() && expr_is_space(p.text.byte(p.pos)) { p.pos += 1 }
+}
+
+// 0 at end of input; NUL never matches a valid token start.
+priv fn expr_peek(p: ExprCursor) -> u8 {
+    if p.pos < p.text.len() { p.text.byte(p.pos) } else { 0 }
+}
+
+priv fn expr_lookup(vars: Vec<Binding>, name: str, line: u64) -> Qty fails { Invalid } {
+    if vars.is_empty() { fail expr_error(line, "unknown name '$name'") }
+    for i in 0..vars.len() {
+        let j = vars.len() - 1 - i
+        if vars[j].name == name { return vars[j].amount }
+    }
+    fail expr_error(line, "unknown name '$name'")
+}
+
+priv fn expr_addsub(a: Qty, b: Qty, subtract: bool, line: u64) -> Qty fails { Invalid } {
+    if a.kind != b.kind {
+        let verb = if subtract { "subtract" } else { "add" }
+        fail expr_error(line, "cannot $verb ${expr_kind_label(a.kind)} and ${expr_kind_label(b.kind)}")
+    }
+    let v = if subtract { a.value - b.value } else { a.value + b.value }
+    let r = expr_checked(Qty { value: v, kind: a.kind }, line)?
+    r
+}
+
+priv fn expr_muldiv(a: Qty, b: Qty, divide: bool, line: u64) -> Qty fails { Invalid } {
+    if divide {
+        if b.value == 0.0 { fail expr_error(line, "division by zero") }
+        if b.kind == 0 { return expr_checked(Qty { value: a.value / b.value, kind: a.kind }, line)? }
+        if a.kind == b.kind { return expr_checked(Qty { value: a.value / b.value, kind: 0 }, line)? }
+        fail expr_error(line, "cannot divide ${expr_kind_label(a.kind)} by ${expr_kind_label(b.kind)}")
+    }
+    if a.kind != 0 && b.kind != 0 {
+        fail expr_error(line, "cannot multiply ${expr_kind_label(a.kind)} and ${expr_kind_label(b.kind)}")
+    }
+    let kind = if a.kind == 0 { b.kind } else { a.kind }
+    let r = expr_checked(Qty { value: a.value * b.value, kind }, line)?
+    r
+}
+
+priv fn expr_number(mut p: ExprCursor) -> Qty fails { Invalid } {
+    let start = p.pos
+    let digits: u64 = 0
+    while p.pos < p.text.len() && expr_is_digit(p.text.byte(p.pos)) {
+        p.pos += 1
+        digits += 1
+    }
+    if expr_peek(p) == 46 {
+        p.pos += 1
+        while p.pos < p.text.len() && expr_is_digit(p.text.byte(p.pos)) {
+            p.pos += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { fail expr_error(p.line, "invalid number") }
+    let lead = expr_peek(p)
+    if lead == 101 || lead == 69 {
+        let j = p.pos + 1
+        if j < p.text.len() && (p.text.byte(j) == 43 || p.text.byte(j) == 45) { j += 1 }
+        if j < p.text.len() && expr_is_digit(p.text.byte(j)) {
+            p.pos = j
+            while p.pos < p.text.len() && expr_is_digit(p.text.byte(p.pos)) { p.pos += 1 }
+        }
+    }
+    let num_text = p.text[start..p.pos].clone()
+    let x = std.num.parse_f64(num_text) catch {
+        std.Malformed { .. } => fail expr_error(p.line, "invalid number '$num_text'")
+    }
+    if !std.f64.is_finite(x) { fail expr_error(p.line, "invalid number '$num_text'") }
+    let unit_start = p.pos
+    while p.pos < p.text.len() && expr_is_alpha(p.text.byte(p.pos)) { p.pos += 1 }
+    if p.pos == unit_start { return expr_checked(Qty { value: x, kind: 0 }, p.line)? }
+    let unit = p.text[unit_start..p.pos].clone()
+    if unit == "mm" { return expr_checked(Qty { value: x, kind: 1 }, p.line)? }
+    if unit == "cm" { return expr_checked(Qty { value: x * 10.0, kind: 1 }, p.line)? }
+    if unit == "m" { return expr_checked(Qty { value: x * 1000.0, kind: 1 }, p.line)? }
+    if unit == "deg" { return expr_checked(Qty { value: x, kind: 2 }, p.line)? }
+    fail expr_error(p.line, "unknown unit '$unit'")
+}
+
+priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+    let start = p.pos
+    p.pos += 1
+    while p.pos < p.text.len() && expr_is_ident_char(p.text.byte(p.pos)) { p.pos += 1 }
+    let name = p.text[start..p.pos].clone()
+    if name.ends_with(".") { fail expr_error(p.line, "malformed name '$name'") }
+    let prev_dot = false
+    for i in 0..name.len() {
+        let dot = name.byte(i) == 46
+        if dot && prev_dot { fail expr_error(p.line, "malformed name '$name'") }
+        prev_dot = dot
+    }
+    if name == "sin" || name == "cos" {
+        expr_skip_ws(mut p)
+        if expr_peek(p) == 40 {
+            p.pos += 1
+            let arg = expr_sum(mut p, vars, depth + 1)?
+            expr_skip_ws(mut p)
+            if expr_peek(p) != 41 { fail expr_error(p.line, "expected ')' after $name argument") }
+            p.pos += 1
+            if arg.kind != 2 { fail expr_error(p.line, "$name expects an angle (deg)") }
+            let rad = arg.value * EXPR_DEG_TO_RAD
+            let v = if name == "sin" { std.f64.sin(rad) } else { std.f64.cos(rad) }
+            return expr_checked(Qty { value: v, kind: 0 }, p.line)?
+        }
+    }
+    return expr_lookup(vars, name, p.line)?
+}
+
+priv fn expr_primary(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+    if depth > EXPR_MAX_DEPTH {
+        fail expr_error(p.line, "expression nesting too deep (maximum $EXPR_MAX_DEPTH)")
+    }
+    expr_skip_ws(mut p)
+    if p.pos >= p.text.len() { fail expr_error(p.line, "unexpected end of expression") }
+    let c = p.text.byte(p.pos)
+    if expr_is_digit(c) || c == 46 { return expr_number(mut p)? }
+    if expr_is_ident_start(c) { return expr_named(mut p, vars, depth)? }
+    if c == 40 {
+        p.pos += 1
+        let inner = expr_sum(mut p, vars, depth + 1)?
+        expr_skip_ws(mut p)
+        if expr_peek(p) != 41 { fail expr_error(p.line, "expected ')'") }
+        p.pos += 1
+        return inner
+    }
+    fail expr_error(p.line, "unexpected character in expression")
+}
+
+priv fn expr_factor(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+    if depth > EXPR_MAX_DEPTH {
+        fail expr_error(p.line, "expression nesting too deep (maximum $EXPR_MAX_DEPTH)")
+    }
+    expr_skip_ws(mut p)
+    let c = expr_peek(p)
+    if c == 43 || c == 45 {
+        p.pos += 1
+        let inner = expr_factor(mut p, vars, depth + 1)?
+        if c == 45 { return expr_checked(Qty { value: -inner.value, kind: inner.kind }, p.line)? }
+        return inner
+    }
+    return expr_primary(mut p, vars, depth)?
+}
+
+priv fn expr_term(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+    let lhs = expr_factor(mut p, vars, depth)?
+    while true {
+        expr_skip_ws(mut p)
+        let c = expr_peek(p)
+        if c != 42 && c != 47 { break }
+        p.pos += 1
+        let rhs = expr_factor(mut p, vars, depth)?
+        lhs = expr_muldiv(lhs, rhs, c == 47, p.line)?
+    }
+    lhs
+}
+
+priv fn expr_sum(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+    let lhs = expr_term(mut p, vars, depth)?
+    while true {
+        expr_skip_ws(mut p)
+        let c = expr_peek(p)
+        if c != 43 && c != 45 { break }
+        p.pos += 1
+        let rhs = expr_term(mut p, vars, depth)?
+        lhs = expr_addsub(lhs, rhs, c == 45, p.line)?
+    }
+    lhs
+}
+
+priv fn expression(text: str, vars: Vec<Binding>, line: u64) -> Qty fails { Invalid } {
+    if text.len() > EXPR_MAX_LEN { fail expr_error(line, "expression exceeds $EXPR_MAX_LEN bytes") }
+    let p = ExprCursor { text: text.clone(), line, pos: 0 }
+    let result = expr_sum(mut p, vars, 0)?
+    expr_skip_ws(mut p)
+    if p.pos != p.text.len() { fail expr_error(line, "unexpected trailing characters") }
+    let checked_result = expr_checked(result, line)?
+    checked_result
+}
