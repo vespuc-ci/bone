@@ -11,7 +11,8 @@ priv struct ContextReport {
 
 @derive(std.Json)
 priv struct ContextField {
-    definition_id: str, kind: str, unit: str, value: f64, bounds: Option<Bounds>,
+    definition_id: str, source: SourceSpan, expression: str,
+    kind: str, unit: str, value: f64, bounds: Option<Bounds>,
     computed: bool, editable: bool, control: bool, uses_base: bool, inputs: Vec<str>, downstream: Vec<str>,
     @std.Json(omit_empty) bound_inputs: Vec<str>,
     @std.Json(omit_empty) constrains: Vec<str>
@@ -67,7 +68,8 @@ priv fn context_field(fields: Vec<Field>, refs: Vec<FieldRefs>, target: u64) -> 
     }
     let f = fields[target]
     ContextField {
-        definition_id:f.definition_id.clone(), kind:f.kind.clone(), unit:f.unit.clone(),
+        definition_id:f.definition_id.clone(), source:f.source, expression:f.expression.clone(),
+        kind:f.kind.clone(), unit:f.unit.clone(),
         value:f.value, bounds:f.bounds, computed:f.computed, editable:f.editable, control:f.control,
         uses_base:refs[target].uses_base, inputs:move inputs, downstream:move downstream,
         bound_inputs:move bound_inputs, constrains:move constrains
@@ -103,7 +105,7 @@ priv fn context_json(doc: Document, style: str, rev: str, ids: Vec<str>) -> str 
             }
         }
         if fields.len() != seen.len() {
-            fail Invalid { code:"E_FIELD", message:"no active definition at target ${seen.len()} for style $style" }
+            fail Invalid { code:"E_FIELD", message:"unknown or inactive definition at target ${seen.len()} for style $style; use a definition_id from 'csbone inspect MODEL $style'" }
         }
     }
     let report = std.json.encode(ContextReport {

@@ -1,0 +1,28 @@
+model SewingSpool
+control windingHeight = 32mm
+range windingHeight = 30mm,40mm
+param turns = 80
+param pitch = windingHeight / turns
+param flangeThickness = 3mm
+param bore = 3.2mm
+paint maple = 0.79,0.51,0.25,0,0.42
+paint cotton = 0.32,0.012,0.04,0,0.85
+paint strand = 0.56,0.026,0.065,0,0.74
+
+section lip = 3.6mm:0mm,14mm:0mm,14.7mm:0.3mm,15mm:0.8mm,15mm:2.2mm,14.7mm:2.7mm,14mm:flangeThickness,3.6mm:flangeThickness,bore:2.6mm,bore:0.4mm
+section sleeve = bore:0mm,6mm:0mm,6mm:windingHeight,bore:windingHeight
+section bundle = 6mm:0mm,12mm:0mm,12.5mm:0.2mm,12.5mm:windingHeight - 0.2mm,12mm:windingHeight,6mm:windingHeight
+component spindle = frame
+socket seat = 0mm,windingHeight,0mm
+part bottom maple = revolve lip
+part axis maple = spindle | follow bottom.start,0mm,flangeThickness,0mm
+part barrel maple = revolve sleeve | follow axis.start
+part winding cotton = revolve bundle | follow axis.start
+part top maple = revolve lip | follow axis.seat
+
+param r = 12.58mm
+param k = r * 0.552285
+param rise = pitch / 12
+section yarn = 0.175mm:0mm,0.124mm:0.124mm,0mm:0.175mm,-0.124mm:0.124mm,-0.175mm:0mm,-0.124mm:-0.124mm,0mm:-0.175mm,0.124mm:-0.124mm
+path turn = (r,0mm,0mm), spline (r,rise,k) (k,rise * 2,r) (0mm,rise * 3,r), spline (-k,rise * 4,r) (-r,rise * 5,k) (-r,rise * 6,0mm), spline (-r,rise * 7,-k) (-k,rise * 8,-r) (0mm,rise * 9,-r), spline (k,rise * 10,-r) (r,rise * 11,-k) (r,pitch,0mm)
+part wrap strand = sweep yarn,turn | follow axis.start,r,pitch * (i + 0.5),0mm | repeat turns - 1

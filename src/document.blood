@@ -97,6 +97,37 @@ priv fn point_ref(text: str, vars: Vec<Binding>, line: u64) -> Point fails { Inv
     fail problem(line,"unknown anchor '$name'; define it before use")
 }
 
+// Rank by the size of the changed span, keeping declaration order for ties.
+// This also catches swapped letters without a distance matrix for long keys.
+priv fn changed_span(a: str, b: str) -> u64 {
+    let n = std.num.min(a.len(),b.len())
+    let prefix: u64 = 0
+    while prefix < n && a.byte(prefix) == b.byte(prefix) { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < n-prefix && a.byte(a.len()-1-suffix) == b.byte(b.len()-1-suffix) { suffix += 1 }
+    std.num.max(a.len(),b.len())-prefix-suffix
+}
+
+priv fn missing_attachment(doc: Document, op: str, key: str, line: u64) -> Invalid {
+    let choices: Vec<str> = []
+    let best = std.u64.MAX
+    // Only bind_point exports .x/.y/.z triples. Follow also needs axes.
+    for v in doc.vars {
+        if !v.name.ends_with(".x") { continue }
+        let name: view str = v.name[0..v.name.len()-2]
+        if op == "follow" && !doc.endpoints.contains(name) { continue }
+        let span = changed_span(key,name)
+        if span < best { choices.clear(); best = span }
+        if span == best && choices.len() < 3 { choices.push(name.to_owned()) }
+    }
+    let advice = if op == "follow" { "use an earlier endpoint (.start or .end), socket or surface pin" }
+                 else { "use an earlier anchor, endpoint, socket or surface pin, or three lengths x,y,z" }
+    if !choices.is_empty() { advice.push("; available: ${std.text.join(choices,", ")}") }
+    let err = problem(line,"unknown $op reference '$key'; $advice")
+    err.detail = .Some(Diagnostic { line,input:key.clone() })
+    move err
+}
+
 priv fn paint_index(paints: Vec<Paint>, name: str, line: u64) -> u64 fails { Invalid } {
     for i in 0..paints.len() { if paints[i].name == name { return i } }
     fail problem(line,"unknown paint '$name'")
@@ -358,7 +389,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
             if op == "follow" {
                 let comma = arg.find(",") ?? arg.len()
                 let key = arg[0..comma].trim()
-                let .Some(frame) = doc.endpoints.get_view(key) else { fail problem(line,"follow requires a previous endpoint or socket, got '$key'") }
+                let .Some(frame) = doc.endpoints.get_view(key) else { fail missing_attachment(doc,op,key,line) }
                 parent = frame.to_owned()
                 parent_id = doc.owners.lookup(key) ?? fail problem(line,"missing frame owner")
                 target = point_ref(key,doc.vars,line)?
@@ -366,6 +397,8 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
                     let delta = triple(arg[comma+1..arg.len()],doc.vars,1,line)?
                     target = add(target,transform(parent,delta))
                 }
+            } else if op == "at" && !arg.contains(",") {
+                target = point_ref(arg,doc.vars,line) ?? fail missing_attachment(doc,op,arg.trim(),line)
             } else {
                 target = point_ref(arg,doc.vars,line)?
                 if op == "on" {

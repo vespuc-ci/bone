@@ -4,11 +4,36 @@ namespace bone
 priv struct DslRule { topic: str, rule: str }
 
 @derive(std.Json)
-priv struct RulesReport { schema_version: u64, rules: Vec<DslRule> }
+priv struct RuleGroup { name: str, topics: Vec<str> }
+
+@derive(std.Json)
+priv struct RulesReport {
+    schema_version: u64 = 1,
+    rules: Vec<DslRule>,
+    @std.Json(omit_empty) groups: Vec<RuleGroup> = [],
+    @std.Json(omit_empty) example: str = "",
+}
+
+priv fn rule_groups() -> Vec<RuleGroup> {
+    [
+        RuleGroup { name:"Start", topics:["starter","model","paint","material","part"] },
+        RuleGroup { name:"Parameters", topics:["param","control","derive","range","style","preset","seeded","when"] },
+        RuleGroup { name:"Shapes", topics:["box","cylinder","sphere","cone","plate","shell","form","beam"] },
+        RuleGroup { name:"Profiles and paths", topics:["profile","section","rounded","path","extrude","loft","revolve","sweep"] },
+        RuleGroup { name:"Panels and edges", topics:["panel","through","pocket","join","edge","bevel","chamfer","fillet"] },
+        RuleGroup { name:"Block operations", topics:["machine","union","cut","intersect"] },
+        RuleGroup { name:"Surfaces", topics:["contour","meridian","project","radial","loop","row","skin","pleat","surface","pin","tape"] },
+        RuleGroup { name:"Local deformation", topics:["local","pair","vary","inflate","dent","stretch","pinch","flatten","twist","bend","fold","gather"] },
+        RuleGroup { name:"Components", topics:["component","member","socket","import","override"] },
+        RuleGroup { name:"Placement and attachments", topics:["anchor","frame","at","follow","face","on","from","rotate","offset"] },
+        RuleGroup { name:"Patterns", topics:["repeat","linear","arc","mirror"] },
+    ]
+}
 
 // Keep each topic next to its prerequisites. Only the requested branches are emitted.
 priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
     match topic {
+        "starter" => ([], "Save example as peg.bone. Run csbone check peg.bone A, then inspect for revision and active definition_id. Use context for expression dependencies (not all geometry) and select for parts and frames. Keep the same source and style: csbone edit peg.bone A REVISION DEFINITION_ID 60mm taller.bone. The cap follows stem.end. Check again, then csbone export taller.bone A taller.glb. Use fresh output paths."),
         "model" => ([], "Start with model Name. One statement per line; define before use. Unique ASCII identifiers [A-Za-z_][A-Za-z_0-9]*; i reserved. Y up. Lengths need mm, cm or m; angles deg; scalars unitless. Include at least one part."),
         "param" => ([], "param name = expression. Use names, numbers, (), + - * /, sin(angle), cos(angle), seeded(integer). Add like kinds; scale by scalars; like kinds divide to a scalar."),
         "seeded" => (["param"], "seeded(seed) maps an integer scalar 0..1000000 to a repeatable scalar in [0,1). Use seeded(seed+i) for distinct samples within a repeat; keep the sum in range."),
@@ -81,15 +106,15 @@ priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
         "face" => (["machine"], "| face alias region direction. Machine only. Each alias unique, not start or end. Region must own one surviving rectangle facing local top, bottom, front (+Z), back, left or right. Exposes partName.face.alias."),
         "on" => (["face"], "| on partName.face.alias binds start by default to a face center, local +Y along its normal. Rotate in face axes. Excludes at and follow."),
         "at" => (["part","anchor"], "| at point or | at x,y,z (lengths). Bind start by default to an anchor, endpoint, socket or coordinates. Position only, no parent; excludes on and follow."),
-        "follow" => (["socket"], "| follow key[,dx,dy,dz]. Use an earlier endpoint (pivot.start or pivot.end), socket (legs_1.top) or surface pin. Inherit axes including reflections; optional local lengths default to zero. Rotate locally; offset stays world. Excludes at and on."),
-        "from" => (["part"], "| from start, | from end or | from high selects the local pivot placed at the target (default origin). High means (0, maxY, 0)."),
+        "follow" => (["socket"], "| follow key[,dx,dy,dz]. Use an earlier endpoint (pivot.start or pivot.end), socket (legs_1.top) or surface pin. Places the child's start, not its origin, unless from overrides it. To keep a sweep starting at (r,0mm,0mm) relative to the parent, use follow key,r,0mm,0mm. Inherit axes including reflections; optional local lengths default to zero. Rotate locally; offset stays world. Excludes at and on."),
+        "from" => (["part"], "| from start, | from end or | from high selects the local pivot placed at the target. Default pivot: start with at, on or follow; otherwise origin. High means (0, maxY, 0)."),
         "rotate" => (["part"], "| rotate x, y, z. Three angles applied in X, Y, Z order about the placement pivot."),
         "offset" => (["part"], "| offset x, y, z. Translate by three lengths along world axes."),
         "repeat" => (["part"], "| repeat count. Integer 1..128. Scalar i starts at 0; generated names are name_0, name_1, ..."),
         "linear" => (["repeat"], "| linear count,dx,dy,dz replaces repeat; step by three lengths in placement axes before rotate."),
         "arc" => (["repeat"], "| arc count,radius[,first,last] replaces repeat. Positive radius in rotated XY; +Y points out, angles from +Y toward +X. Full circle from 0 or inclusive angles with count >= 2."),
         "mirror" => (["part"], "| mirror axis. Use x, y or z to add name_mirror with that world coordinate negated."),
-        _ => fail Invalid { code:"E_TOPIC", message:"unknown rules topic '$topic'" },
+        _ => fail Invalid { code:"E_TOPIC", message:"unknown rules topic '$topic'; run csbone rules for topics or csbone rules starter for an example" },
     }
 }
 
@@ -101,9 +126,16 @@ priv fn include_rule(mut rules: Vec<DslRule>, topic: str) fails { Invalid } {
 }
 
 priv fn rules_json(topics: Vec<str>) -> str fails { Invalid } {
-    if topics.is_empty() { fail Invalid { code:"E_USAGE", message:"csbone rules TOPIC..." } }
+    if topics.is_empty() {
+        let guide = DslRule { topic:"index", rule:"Run csbone rules starter for a runnable model or csbone rules TOPIC... for syntax and prerequisites." }
+        return std.json.encode(RulesReport { rules:[move guide], groups:rule_groups() })
+    }
     let rules: Vec<DslRule> = []
     include_rule(mut rules,"model")?
     for topic in topics { include_rule(mut rules,topic)? }
-    std.json.encode(RulesReport { schema_version:1, rules:move rules })
+    let report = RulesReport { rules:move rules }
+    if topics.contains("starter") {
+        report.example = "model Peg\ncontrol height = 40mm\npaint brass = 0.8,0.5,0.2,1,0.3\npart stem brass = cylinder 5mm,height\npart cap brass = cylinder 10mm,4mm | follow stem.end\n"
+    }
+    std.json.encode(report)
 }
