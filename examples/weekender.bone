@@ -3,7 +3,11 @@ model Weekender
 param width = 500mm
 param height = 280mm
 param depth = 250mm
-param fullness = 70
+control fullness = 70
+control hollowDepth = 9.5mm
+control shoulderFold = 6.2mm
+range hollowDepth = 0mm, 20mm
+range shoulderFold = 0mm, 12mm
 param seed = 37
 range width = 430mm, 650mm
 range height = 240mm, 330mm
@@ -86,4 +90,29 @@ anchor crownPull = half*0.96,crown*0.87,-0.15*z
 anchor crownEnd = half,0.52*crown,-0.72*z
 anchor rearTop = half*0.64,crown*0.73,-0.84*z
 anchor rearFoot = -half*0.27,crown*0.26,-z
-part body canvas = skin closed,4,lTip,l0,l1,l2,l3,!l4,l5,l6,l7,l8,r8,r7,r6,r5,!r4,r3,r2,r1,r0,rTip; inflate rightBelly,right,73mm,7mm,2; dent hollow,face,74mm,8mm+5mm*slack,2; fold shoulder,face,51mm,-crease,2,pull; gather ear,right,68mm,rumple*4mm,2,side,seed+6; fold baseLeft,face,28mm,-rumple*9mm,2,sweepEnd; dent lip,up,128mm,4mm+32mm*slack,2; inflate pocket,face,108mm,5mm,2; dent valley,face,95mm,pinchDepth,2; fold a,face,35mm,-crease,2,b; fold c,face,43mm,-crease*1.3,2,d; gather a,face,63mm,rumple*5mm,2,b,seed; gather c,face,66mm,rumple*6mm,2,d,seed+3; fold e,face,62mm,-crease*0.65,2,g; gather e,face,73mm,rumple*8mm,2,g,seed+4; gather h,face,76mm,rumple*9mm,2,k,seed+7; dent side,right,91mm,pinchDepth,2; fold tip,right,57mm,-crease*1.2,2,low; gather rear,back,76mm,rumple*7mm,2,rearEnd,seed+1; fold rear,back,48mm,-crease,2,rearEnd; fold tuck,face,39mm,-crease*0.71,2,tuckEnd; fold heel,face,23mm,-rumple*6mm,2,heelEnd; fold crownPull,right,44mm,-crease*0.8,2,crownEnd; gather rearTop,back,89mm,rumple*9mm,2,rearFoot,seed+9; fold rearTop,back,55mm,-crease,2,rearFoot
+# U follows the 24-point crosscut; V runs between the 20 end-to-end rows.
+param leftRun = 8.5/19
+param rightRun = 10.5/19
+param foot = 8.25/24
+param lift = 5.25/24
+part body canvas = skin closed,4,lTip,l0,l1,l2,l3,!l4,l5,l6,l7,l8,r8,r7,r6,r5,!r4,r3,r2,r1,r0,rTip; inflate rightBelly,right,73mm,7mm,2; dent hollow,face,74mm,hollowDepth,2; fold shoulder,face,51mm,-shoulderFold,2,pull; gather ear,right,68mm,rumple*4mm,2,side,seed+6; fold baseLeft,face,28mm,-rumple*9mm,2,sweepEnd; dent lip,up,128mm,4mm+32mm*slack,2; inflate pocket,face,108mm,5mm,2; dent valley,face,95mm,pinchDepth,2; fold a,face,35mm,-crease,2,b; fold c,face,43mm,-crease*1.3,2,d; gather a,face,63mm,rumple*5mm,2,b,seed; gather c,face,66mm,rumple*6mm,2,d,seed+3; fold e,face,62mm,-crease*0.65,2,g; gather e,face,73mm,rumple*8mm,2,g,seed+4; gather h,face,76mm,rumple*9mm,2,k,seed+7; dent side,right,91mm,pinchDepth,2; fold tip,right,57mm,-crease*1.2,2,low; gather rear,back,76mm,rumple*7mm,2,rearEnd,seed+1; fold rear,back,48mm,-crease,2,rearEnd; fold tuck,face,39mm,-crease*0.71,2,tuckEnd; fold heel,face,23mm,-rumple*6mm,2,heelEnd; fold crownPull,right,44mm,-crease*0.8,2,crownEnd; gather rearTop,back,89mm,rumple*9mm,2,rearFoot,seed+9; fold rearTop,back,55mm,-crease,2,rearFoot | pin fl lift,leftRun | pin fr lift,rightRun | pin bl 1-lift,leftRun | pin br 1-lift,rightRun
+
+paint webbing = 0.075,0.055,0.043,0,0.84
+paint welt = 0.21,0.16,0.12,0,0.72
+paint leather = 0.17,0.067,0.032,0,0.46
+part front.left webbing = tape body,foot,leftRun,lift,leftRun,24mm,2.5mm,24
+part front.right webbing = tape body,foot,rightRun,lift,rightRun,24mm,2.5mm,24
+part back.left webbing = tape body,1-foot,leftRun,1-lift,leftRun,24mm,2.5mm,24
+part back.right webbing = tape body,1-foot,rightRun,1-lift,rightRun,24mm,2.5mm,24
+# Carry the side seams around the bottom, away from the straps and mouth.
+part seam.left welt = tape body,4/24,7/19,20/24,7/19,4mm,1.8mm,256
+part seam.right welt = tape body,4/24,12/19,20/24,12/19,4mm,1.8mm,256
+
+# Rolled handles lift off the shoulders and converge above the opening.
+param bar = crown+105mm
+param reach = 58mm
+section roll = circle 10mm
+path frontLoop = (body.fl.x,body.fl.y,body.fl.z), spline (body.fl.x,body.fl.y+60mm,body.fl.z+15mm) (-half*0.39,bar,reach) (-50mm,bar,reach), line (50mm,bar,reach), spline (half*0.39,bar,reach) (body.fr.x,body.fr.y+60mm,body.fr.z+15mm) (body.fr.x,body.fr.y,body.fr.z)
+path backLoop = (body.bl.x,body.bl.y,body.bl.z), spline (body.bl.x,body.bl.y+60mm,body.bl.z-15mm) (-half*0.39,bar,-reach) (-50mm,bar,-reach), line (50mm,bar,-reach), spline (half*0.39,bar,-reach) (body.br.x,body.br.y+60mm,body.br.z-15mm) (body.br.x,body.br.y,body.br.z)
+part front.grip leather = sweep roll,frontLoop
+part back.grip leather = sweep roll,backLoop

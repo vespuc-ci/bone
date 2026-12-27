@@ -1,0 +1,44 @@
+model Clubman
+# Motorcycle nose fairing, viewed from +Z. The lower arch clears the headlamp.
+control rake = -18deg
+control roll = 5deg
+control press = 16mm
+control seed = 37
+range rake = -35deg, 0deg
+range roll = -12deg, 12deg
+range press = 0mm, 24mm
+range seed = 0, 1000000
+paint lacquer = 0.018,0.115,0.20,0.38,0.21
+paint ivory = 0.91,0.82,0.59,0.08,0.32
+paint vermilion = 0.85,0.075,0.012,0.18,0.29
+paint rubber = 0.014,0.018,0.022,0,0.72
+paint alloy = 0.72,0.76,0.79,0.91,0.25
+
+# From the two chin tips up through the flared shoulders to the screen lip.
+row chin = -151mm,28mm,-42mm; -125mm,0mm,28mm; -89mm,10mm,71mm; -75mm,85mm,106mm; 0mm,122mm,119mm; 75mm,85mm,106mm; 89mm,10mm,71mm; 125mm,0mm,28mm; 151mm,28mm,-42mm
+row brow = -190mm,101mm,-68mm; -162mm,76mm,27mm; -127mm,91mm,84mm; -86mm,132mm,122mm; 0mm,153mm,139mm; 86mm,132mm,122mm; 127mm,91mm,84mm; 162mm,76mm,27mm; 190mm,101mm,-68mm
+row shoulder = -218mm,192mm,-99mm; -190mm,179mm,12mm; -154mm,181mm,67mm; -90mm,190mm,105mm; 0mm,199mm,124mm; 90mm,190mm,105mm; 154mm,181mm,67mm; 190mm,179mm,12mm; 218mm,192mm,-99mm
+row waist = -190mm,231mm,-100mm; -172mm,240mm,-12mm; -138mm,246mm,35mm; -81mm,252mm,68mm; 0mm,256mm,82mm; 81mm,252mm,68mm; 138mm,246mm,35mm; 172mm,240mm,-12mm; 190mm,231mm,-100mm
+row lip = -136mm,250mm,-96mm; -134mm,291mm,-48mm; -107mm,317mm,-15mm; -62mm,335mm,9mm; 0mm,341mm,18mm; 62mm,335mm,9mm; 107mm,317mm,-15mm; 134mm,291mm,-48mm; 136mm,250mm,-96mm
+anchor across = 1mm,0mm,0mm
+anchor vertical = 0mm,1mm,0mm
+anchor front = 0mm,0mm,1mm
+anchor hinge = 0mm,165mm,90mm
+anchor crown = 0mm,341mm,18mm
+anchor cheek = 146mm,178mm,68mm
+part cowl lacquer = skin open,4,chin,brow,shoulder,waist,lip; pair x vary seed,0.45 dent cheek,front,76mm,press,2; bend hinge,across,420mm,rake,1,crown; twist crown,vertical,260mm,roll,2 | pin lowerL 0.12,0.19 | pin lowerR 0.88,0.19 | pin upperL 0.09,0.74 | pin upperR 0.91,0.74
+
+# Rubber edging and twin competition stripes stop short of the rolled edges.
+part surround rubber = tape cowl,0,0.015,1,0.015,6mm,3mm,128
+part binding rubber = tape cowl,0,0.985,1,0.985,6mm,3mm,128
+part flash ivory = tape cowl,0.5,0.06,0.5,0.94,24mm,0.8mm,96
+part line vermilion = tape cowl,0.54,0.06,0.54,0.94,6mm,0.8mm,96
+
+# Quarter-turn fasteners with isolating washers and slotted heads.
+component fastener = cylinder 11mm,3mm,1mm
+member head alloy = cylinder 8mm,4mm,1.5mm | at 0mm,3mm,0mm
+member slot rubber = box 10mm,0.25mm,1.6mm,0mm | at 0mm,7mm,0mm
+part portLow rubber = fastener | follow cowl.lowerL
+part starboardLow rubber = fastener | follow cowl.lowerR
+part portHigh rubber = fastener | follow cowl.upperL
+part starboardHigh rubber = fastener | follow cowl.upperR

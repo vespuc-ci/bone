@@ -1,6 +1,7 @@
 namespace bone
 
 priv struct ControlRow { line: u64, points: Vec<Point> }
+priv struct Patch { net: Net, basis: Basis, shift: Point }
 priv struct Net {
     pts: Vec<Point>, cols: u64, rows: u64, closed: bool,
     ridges: Vec<u64> = [], holes: Set<u64> = Set.new()
@@ -153,7 +154,7 @@ priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64
     if terms.len() > 49 { fail problem(line,"at most 48 local operations") }
     let net = if kind == "skin" { skin_grid(terms[0],doc,vars,line)? } else { pleat_grid(terms[0],vars,doc.vertices,line)? }
     let ops: Vec<Stroke> = []
-    for k in 1..terms.len() { ops.push(stroke(terms[k],vars,line)?) }
+    for k in 1..terms.len() { append_strokes(mut ops,terms[k],vars,line)? }
     for p in mut net.pts {
         let rest = p
         for op in ops { p = sculpt(rest,p,op) }
@@ -168,5 +169,5 @@ priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64
         close_row(mut mesh,net,0,start,line)?
         close_row(mut mesh,net,net.rows-1,end,line)?
     }
-    Shape { mesh:move mesh,start,end,open_sheet:!net.closed }
+    Shape { mesh:move mesh,start,end,open_sheet:!net.closed,net:.Some(move net) }
 }

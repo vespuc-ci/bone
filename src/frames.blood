@@ -15,8 +15,6 @@ priv fn record_frame(mut doc: Document, key: str, parent: str, origin: Point, b:
 }
 
 priv fn publish_socket(mut doc: Document, id: str, name: str, at: Point, rotation: Point, line: u64) fails { Invalid } {
-    let key = "${id}.$name"
-    if !doc.names.insert(key.clone()) { fail problem(line,"duplicate attachment '$key'") }
     let root = "${id}.start"
     let .Some(b) = doc.endpoints.lookup(root) else { fail problem(line,"missing socket parent '$id'") }
     let origin = add(point_ref(root,doc.vars,line)?,transform(b,at))
@@ -25,8 +23,25 @@ priv fn publish_socket(mut doc: Document, id: str, name: str, at: Point, rotatio
         y:transform(b,rotate_xyz(UP,rotation)),
         z:transform(b,rotate_xyz(FRONT,rotation))
     }
+    register_socket(mut doc,id,name,origin,axes,line)?
+}
+
+priv fn publish_pin(mut doc: Document, id: str, patch: Patch, arg: str, line: u64) fails { Invalid } {
+    let (name,coords) = command(arg)
+    let f = section_args(coords,line)?
+    if f.len() != 2 { fail problem(line,"pin name u,v (normalized surface coordinates)") }
+    identifier(name,line)?
+    let u = quantity(f[0],doc.vars,0,line)?
+    let v = quantity(f[1],doc.vars,0,line)?
+    let (origin,axes) = sample_patch(patch,u,v,line)?
+    register_socket(mut doc,id,name,origin,axes,line)?
+}
+
+priv fn register_socket(mut doc: Document, id: str, name: str, origin: Point, axes: Basis, line: u64) fails { Invalid } {
+    let key = "${id}.$name"
+    if name == "start" || name == "end" || !doc.names.insert(key.clone()) { fail problem(line,"reserved or duplicate attachment '$key'") }
     record_frame(mut doc,key,id,origin,axes,"socket",line)?
     bind_point(mut doc.vars,key,origin)
     doc.owners.insert(key.clone(),key.clone())
-    doc.endpoints.insert(move key,move axes)
+    doc.endpoints.insert(move key,axes.clone())
 }
