@@ -1,0 +1,161 @@
+namespace bone
+
+priv fn section_point(f: RailFrame, p: Point) -> Point {
+    add(f.center,add(mul(f.across,p.x),mul(cross(f.axis,f.across),p.y)))
+}
+
+priv fn section_cap(mut m: Mesh, s: CrossSection, f: RailFrame, sign: f64, line: u64) fails { Invalid } {
+    let indices = cap_indices(s.rings,line)?
+    let base = m.points.len()
+    for r in s.rings {
+        for p in r {
+            vertex(mut m,section_point(f,p),mul(f.axis,sign),UV { u:p.x,v:p.y,sign },f.across)
+        }
+    }
+    for i in 0..indices.len()/3 {
+        let a = base+indices[i*3]
+        let b = base+indices[i*3+1]
+        let c = base+indices[i*3+2]
+        if sign > 0.0 { triangle(mut m,a,b,c) } else { triangle(mut m,a,c,b) }
+    }
+}
+
+// Both rings follow the material boundary with material on the left.
+// A hole thus needs neither a separate winding rule nor a closing disk.
+priv fn section_band(mut m: Mesh, a: CrossSection, b: CrossSection, f: RailFrame, g: RailFrame, line: u64) fails { Invalid } {
+    for k in 0..a.rings.len() {
+        let n = a.rings[k].len()
+        let u = 0.0
+        for i in 0..n {
+            let j = (i+1)%n
+            let p = section_point(f,a.rings[k][i])
+            let q = section_point(f,a.rings[k][j])
+            let r = section_point(g,b.rings[k][i])
+            let s = section_point(g,b.rings[k][j])
+            let along = sub(r,p)
+            if dot(along,f.axis) <= 0.0 || dot(along,g.axis) <= 0.0 {
+                fail problem(line,"section folds along path; increase bend radius or reduce section")
+            }
+            let du = sub(q,p)
+            let dv = sub(s,r)
+            let na = unit(cross(du,along))
+            let nb = unit(cross(dv,sub(s,q)))
+            if dot(na,nb) <= 0.0 { fail problem(line,"section transition twists; align matching vertices") }
+            let normal = unit(add(na,nb))
+            let base = m.points.len()
+            let end = u+length(du)
+            vertex(mut m,p,normal,UV { u,v:f.t,sign:1.0 },du)
+            vertex(mut m,q,normal,UV { u:end,v:f.t,sign:1.0 },du)
+            vertex(mut m,r,normal,UV { u,v:g.t,sign:1.0 },dv)
+            vertex(mut m,s,normal,UV { u:end,v:g.t,sign:1.0 },dv)
+            triangle(mut m,base,base+1,base+2)
+            triangle(mut m,base+2,base+1,base+3)
+            u = end
+        }
+    }
+}
+
+priv fn blend_section(a: CrossSection, b: CrossSection, t: f64, line: u64) -> CrossSection fails { Invalid } {
+    if a.rings.len() != b.rings.len() { fail problem(line,"sections need matching holes") }
+    let rings: Vec<Vec<Point>> = []
+    for k in 0..a.rings.len() {
+        if a.rings[k].len() != b.rings[k].len() { fail problem(line,"match vertex counts on corresponding section rings") }
+        let r: Vec<Point> = []
+        for i in 0..a.rings[k].len() {
+            r.push(add(mul(a.rings[k][i],1.0-t),mul(b.rings[k][i],t)))
+        }
+        rings.push(move r)
+    }
+    validate_section(rings,line)?
+    CrossSection { rings:move rings,line }
+}
+
+priv fn named_section(doc: Document, name: str, line: u64) -> CrossSection fails { Invalid } {
+    if doc.sections.lookup(name) is .Some(s) {
+        if s.line < line { return s }
+    }
+    fail problem(line,"declare section '$name' before use")
+}
+
+priv fn level_frame(y: f64, t: f64) -> RailFrame {
+    RailFrame { center:mul(UP,y),axis:UP,across:RIGHT,t }
+}
+
+priv fn section_solid(kind: str, fields: Vec<str>, first: CrossSection, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let m = Mesh { points:[],normals:[],indices:[],uv:[],tangents:[],material:mat }
+    let frames: Vec<RailFrame> = []
+    let last = first.clone()
+    let wall = 0.0
+    if kind != "loft" && fields[0].contains(":") { fail problem(line,"expected a section name without height") }
+    if kind == "revolve" {
+        if fields.len() != 1 { fail problem(line,"revolve expects one closed section") }
+        let low = first.rings[0][0].y
+        let high = low
+        for p in first.rings[0] {
+            if p.x <= 0.0 { fail problem(line,"revolve section must stay at positive radius") }
+            low = std.num.min(low,p.y)
+            high = std.num.max(high,p.y)
+        }
+        let prev = RailFrame { center:xyz(0.0,0.0,0.0),axis:FRONT,across:RIGHT,t:0.0 }
+        for i in 1..=128 {
+            let t = i.to_f64()/128.0
+            let angle = if i == 128 { 0.0 } else { t*TAU }
+            let radial = xyz(std.f64.cos(angle),0.0,std.f64.sin(angle))
+            let next = RailFrame { center:prev.center,axis:cross(radial,UP),across:radial,t }
+            section_band(mut m,first,first,prev,next,line)?
+            prev = next
+        }
+        return Shape { mesh:move m,start:mul(UP,low),end:mul(UP,high) }
+    } else if kind == "sweep" {
+        let n = fields.len()
+        if n < 2 || n > 4 { fail problem(line,"sweep section, path[, endSection][, wall thickness]") }
+        let .Some(path) = doc.paths.lookup(fields[1]) else { fail problem(line,"declare path '${fields[1]}' before use") }
+        if path.line >= line { fail problem(line,"declare path before sweep") }
+        frames = path.frames.clone()
+        if n > 2 {
+            let (key,value) = command(fields[n-1])
+            if key == "wall" && !value.is_empty() {
+                wall = quantity(value,vars,1,line)?
+                if wall <= 0.0 { fail problem(line,"wall must be positive") }
+                n -= 1
+            }
+            if n == 4 { fail problem(line,"expected wall thickness after end section") }
+            if n == 3 { last = named_section(doc,fields[2],line)? }
+        }
+    } else {
+        if fields.len() != 2 { fail problem(line,"expected extrude section, height or loft section:y, section:y") }
+        let y = 0.0
+        let top = 0.0
+        if kind == "loft" {
+            let a = fields[0].split(":")
+            let b = fields[1].split(":")
+            if a.len() != 2 || b.len() != 2 { fail problem(line,"loft expects two section:height pairs") }
+            last = named_section(doc,b[0].trim(),line)?
+            y = quantity(a[1],vars,1,line)?
+            top = quantity(b[1],vars,1,line)?
+        } else { top = quantity(fields[1],vars,1,line)? }
+        if top <= y { fail problem(line,"section heights must increase") }
+        frames.push(level_frame(y,0.0))
+        frames.push(level_frame(top,1.0))
+    }
+    let changing = last.line != first.line
+    let prev = if wall > 0.0 { wall_section(first,wall,line)? } else { first.clone() }
+    let count: u64 = 0
+    for ring in prev.rings { count += ring.len() }
+    if count*frames.len() > 131072 { fail problem(line,"reduce section vertices or path samples (131072 combined limit)") }
+    section_cap(mut m,prev,frames[0],-1.0,line)?
+    for i in 1..frames.len() {
+        let f = frames[i-1]
+        let g = frames[i]
+        if changing {
+            let _ = blend_section(first,last,(f.t+g.t)*0.5,line)?
+            let s = blend_section(first,last,g.t,line)?
+            let next = if wall > 0.0 { wall_section(s,wall,line)? } else { move s }
+            section_band(mut m,prev,next,f,g,line)?
+            prev = move next
+        } else { section_band(mut m,prev,prev,f,g,line)? }
+    }
+    let end = frames[frames.len()-1]
+    section_cap(mut m,prev,end,1.0,line)?
+    Shape { mesh:move m,start:frames[0].center,end:end.center }
+}

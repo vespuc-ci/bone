@@ -1,0 +1,174 @@
+namespace bone
+
+priv struct CrossSection { rings: Vec<Vec<Point>>, line: u64 }
+
+// Bound pairwise edge checks, including generated walls. Distances are mm.
+priv const SECTION_RINGS: u64 = 16
+priv const SECTION_VERTICES: u64 = 512
+priv const SECTION_EPS: f64 = 1.0e-7
+
+priv fn section_area2(r: Vec<Point>) -> f64 {
+    let area = 0.0
+    for i in 1..r.len() {
+        area += cross(sub(r[i-1],r[0]),sub(r[i],r[0])).z
+    }
+    area
+}
+
+// Reversing must not move the seam used for vertex correspondence.
+priv fn section_reverse(r: Vec<Point>) -> Vec<Point> {
+    let result: Vec<Point> = [r[0]]
+    for i in 1..r.len() { result.push(r[r.len()-i]) }
+    result
+}
+
+priv fn section_on_edge(a: Point, b: Point, p: Point, side: f64) -> bool {
+    let edge = sub(b,a)
+    let tol = SECTION_EPS*length(edge)
+    std.f64.abs(side) <= tol && dot(sub(p,a),edge) >= -tol && dot(sub(p,b),edge) <= tol
+}
+
+priv fn section_contact(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let ac = cross(sub(b,a),sub(c,a)).z
+    let ad = cross(sub(b,a),sub(d,a)).z
+    let ca = cross(sub(d,c),sub(a,c)).z
+    let cb = cross(sub(d,c),sub(b,c)).z
+    if ac*ad < 0.0 && ca*cb < 0.0 { return true }
+    section_on_edge(a,b,c,ac) || section_on_edge(a,b,d,ad) ||
+        section_on_edge(c,d,a,ca) || section_on_edge(c,d,b,cb)
+}
+
+// Called only after excluding boundary contacts, so one witness suffices.
+priv fn section_inside(r: Vec<Point>, p: Point) -> bool {
+    let inside = false
+    for i in 0..r.len() {
+        let a = r[i]
+        let b = r[(i+1)%r.len()]
+        if (a.y > p.y) != (b.y > p.y) {
+            if (cross(sub(b,a),sub(p,a)).z > 0.0) == (b.y > a.y) { inside = !inside }
+        }
+    }
+    inside
+}
+
+priv fn section_check_ring(r: Vec<Point>, outer: bool, line: u64) fails { Invalid } {
+    let n = r.len()
+    if n < 3 { fail problem(line,"section needs at least three vertices per ring") }
+    for i in 0..n {
+        let a = r[i]
+        let b = r[(i+1)%n]
+        let c = r[(i+2)%n]
+        if !geo_fin(a.x) || !geo_fin(a.y) || a.z != 0.0 || std.f64.abs(a.x) > 1000000.0 || std.f64.abs(a.y) > 1000000.0 {
+            fail problem(line,"section requires finite XY coordinates within ±1000000mm")
+        }
+        let edge = sub(b,a)
+        if length(edge) <= SECTION_EPS { fail problem(line,"section edge too short; omit the repeated closing vertex") }
+        if dot(edge,sub(c,b)) < 0.0 && std.f64.abs(cross(edge,sub(c,b)).z) <= SECTION_EPS*length(edge) {
+            fail problem(line,"section edges double back")
+        }
+        for j in i+2..n {
+            if i == 0 && j == n-1 { continue }
+            if section_contact(a,b,r[j],r[(j+1)%n]) { fail problem(line,"section ring crosses or touches itself") }
+        }
+    }
+    let area = section_area2(r)
+    if std.f64.abs(area) <= SECTION_EPS*SECTION_EPS || (area > 0.0) != outer {
+        fail problem(line,"section ring collapsed or reversed winding")
+    }
+}
+
+// Interpolated rings must already have the original winding. Never repair a flip.
+priv fn validate_section(rings: Vec<Vec<Point>>, line: u64) fails { Invalid } {
+    if rings.is_empty() || rings.len() > SECTION_RINGS { fail problem(line,"section needs 1..$SECTION_RINGS rings including the outer ring") }
+    let count: u64 = 0
+    for i in 0..rings.len() {
+        count += rings[i].len()
+        if count > SECTION_VERTICES { fail problem(line,"section exceeds $SECTION_VERTICES total vertices") }
+        section_check_ring(rings[i],i == 0,line)?
+        for j in 0..i {
+            let n = rings[i].len()
+            let m = rings[j].len()
+            for k in 0..n {
+                for h in 0..m {
+                    if section_contact(rings[i][k],rings[i][(k+1)%n],rings[j][h],rings[j][(h+1)%m]) {
+                        fail problem(line,"section rings must not touch or cross")
+                    }
+                }
+            }
+            let inside = section_inside(rings[j],rings[i][0])
+            if j == 0 && !inside { fail problem(line,"section hole must be inside the outer ring") }
+            if j != 0 && (inside || section_inside(rings[i],rings[j][0])) { fail problem(line,"section holes cannot nest") }
+        }
+    }
+}
+
+priv fn read_section(body: str, vars: Vec<Binding>, line: u64) -> CrossSection fails { Invalid } {
+    let text = body.trim()
+    let rings: Vec<Vec<Point>> = []
+    if text.starts_with("circle ") || text.starts_with("circle\t") {
+        let radius = quantity(text[7..text.len()],vars,1,line)?
+        if radius <= 0.0 { fail problem(line,"section circle needs a positive radius") }
+        let circle: Vec<Point> = []
+        for i in 0..64 {
+            let angle = TAU*i.to_f64()/64.0
+            circle.push(xyz(radius*std.f64.cos(angle),radius*std.f64.sin(angle),0.0))
+        }
+        rings.push(move circle)
+    } else {
+        let count: u64 = 0
+        for ring in text.split("|") {
+            if rings.len() >= SECTION_RINGS { fail problem(line,"section exceeds $SECTION_RINGS rings") }
+            let points: Vec<Point> = []
+            for pair in ring.split(",") {
+                count += 1
+                if count > SECTION_VERTICES { fail problem(line,"section exceeds $SECTION_VERTICES total vertices") }
+                let xy = pair.split(":")
+                if xy.len() != 2 { fail problem(line,"section expects x:y, x:y, ... | hole points or circle radius") }
+                points.push(xyz(quantity(xy[0],vars,1,line)?,quantity(xy[1],vars,1,line)?,0.0))
+            }
+            if points.len() >= 3 && (section_area2(points) > 0.0) != rings.is_empty() {
+                rings.push(section_reverse(points))
+            } else { rings.push(move points) }
+        }
+    }
+    validate_section(rings,line)?
+    CrossSection { rings:move rings,line }
+}
+
+priv fn wall_section(s: CrossSection, wall: f64, line: u64) -> CrossSection fails { Invalid } {
+    if !geo_fin(wall) || wall <= SECTION_EPS { fail problem(line,"wall needs a positive thickness above 1e-7mm") }
+    if s.rings.len() != 1 { fail problem(line,"wall requires a single convex section without holes") }
+    let n = s.rings[0].len()
+    if 2*n > SECTION_VERTICES { fail problem(line,"wall doubles the section; limit the outer ring to ${SECTION_VERTICES/2} vertices") }
+    validate_section(s.rings,line)?
+    let normals: Vec<Point> = []
+    for i in 0..n {
+        let edge = sub(s.rings[0][(i+1)%n],s.rings[0][i])
+        normals.push(unit(xyz(-edge.y,edge.x,0.0)))
+    }
+    let inset: Vec<Point> = []
+    for i in 0..n {
+        let a = normals[(i+n-1)%n]
+        let b = normals[i]
+        // Intersection of the two inward offset lines: displacement has
+        // projection wall onto both unit normals, including straight joins.
+        let scale = 1.0+dot(a,b)
+        if cross(a,b).z < -1.0e-12 || scale <= 1.0e-12 { fail problem(line,"wall requires a convex section without sharp reversals") }
+        inset.push(add(s.rings[0][i],mul(add(a,b),wall/scale)))
+    }
+    // A vanished face can invert even when the remaining polygon looks simple.
+    for i in 0..n {
+        let j = (i+1)%n
+        if dot(sub(inset[j],inset[i]),sub(s.rings[0][j],s.rings[0][i])) <= 0.0 {
+            fail problem(line,"wall collapses a section edge; reduce thickness")
+        }
+        for p in inset {
+            if dot(sub(p,s.rings[0][i]),normals[i]) < wall-SECTION_EPS {
+                fail problem(line,"wall overlaps another face; reduce thickness")
+            }
+        }
+    }
+    let rings: Vec<Vec<Point>> = [s.rings[0].clone(),section_reverse(inset)]
+    validate_section(rings,line)?
+    CrossSection { rings:move rings,line }
+}

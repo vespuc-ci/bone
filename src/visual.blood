@@ -108,7 +108,7 @@ priv fn definition_change(text: str, request: ModelChange) -> str fails { Invali
     let target = request.target
     let value = request.value
     let key = target.split(":")
-    let allowed: Vec<str> = ["part","profile","anchor","row","contour","meridian","project"]
+    let allowed: Vec<str> = ["part","profile","anchor","row","contour","meridian","project","section","path"]
     if key.len() != 2 || !allowed.contains(key[0]) { fail Invalid { code:"E_SELECTION",message:"expected kind:name" } }
     let kind = key[0]
     let name = key[1]
