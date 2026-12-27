@@ -58,9 +58,18 @@ part basin ink = shell width-22mm,20mm,122mm,17mm,4mm,3mm,1mm | at 0mm,base.end.
 part grate steel = machine stock deck width-42mm,3mm,119mm; cut slot -99mm,-1mm,0mm,5mm,5mm,94mm linear 19,11mm,0mm,0mm | at basin.end
 part trim brass = plate width-2*corner,3mm,1.6mm,0.7mm,0.3mm,0.3mm | at 0mm,22mm,160.8mm
 
-# Recessed service indicator on the right cheek. Local front rotates to +X.
-part service satin = machine stock panel 92mm,44mm,5mm; cut socket 27mm,11mm,2mm,22mm,22mm,5mm; cut ventA -33mm,8mm,2mm,4mm,28mm,5mm; cut ventB -24mm,8mm,2mm,4mm,28mm,5mm; cut ventC -15mm,8mm,2mm,4mm,28mm,5mm; cut ventD -6mm,8mm,2mm,4mm,28mm,5mm; cut ventE 3mm,8mm,2mm,4mm,28mm,5mm | face socketBase socket front | at cheek-0.5mm,92mm,-68mm | rotate 0deg,90deg,0deg
-part indicator ink = cylinder 9mm,3mm,0.8mm | on service.face.socketBase
+# Four spacers leave the vent backs open. Section axes face -Z and +Y on the right cheek.
+anchor serviceMount = cheek-3mm,114mm,-68mm
+param airGap = 3mm
+part standoffNear ink = cylinder 3.5mm,airGap,0.4mm | at serviceMount | offset 0mm,-14mm+28mm*i,40mm | rotate 0deg,0deg,-90deg | repeat 2
+part standoffFar ink = cylinder 3.5mm,airGap,0.4mm | at serviceMount | offset 0mm,-14mm+28mm*i,-40mm | rotate 0deg,0deg,-90deg | repeat 2
+section cover = rounded 92mm,44mm,6mm
+section vent = rounded 4mm,28mm,2mm
+section socketSeat = circle 9.5mm
+param socketDepth = 3mm
+param socketOffset = 27mm
+part service satin = panel cover,5mm; through vent,-33mm,0mm,5,9mm,0mm; pocket socketSeat,socketOffset,0mm,socketDepth; edge top fillet 1mm; edge bottom bevel 0.5mm; edge vent bevel 0.4mm; edge socketSeat fillet 0.6mm | at serviceMount | offset airGap,0mm,0mm | rotate 90deg,90deg,0deg
+part indicator ink = cylinder 9mm,socketDepth,0.8mm | at service.end | offset -socketDepth,0mm,-socketOffset | rotate 0deg,0deg,-90deg
 part led amber = cylinder 4mm,2mm,0.8mm | at indicator.end | rotate 0deg,0deg,-90deg
 
 # Pressure gauge. 21 engraved divisions and the needle follow the dial centre.

@@ -8,6 +8,8 @@ Pick an example by what should happen after an edit. Pass the topics to `./out/c
 | Resize a cabinet and add shelves together | [Cabinet](examples/cabinet.bone) | `control derive range linear` |
 | Change a shade without moving its mount | [Pendant](examples/pendant.bone) | `preset when seeded` |
 | Widen a grille without widening its slots | [Radio](examples/radio.bone) | `machine cut linear` |
+| Space rounded vents across a wider lid | [Receiver](examples/receiver.bone) | `panel through join edge` |
+| Seat a round indicator in a side panel | [Espresso](examples/espresso.bone) | `section pocket fillet` |
 | Keep a part seated when the bracket rotates | [Bracket](examples/bracket.bone) | `face on` |
 | Move a wheel and fender as a unit | [Scooter](examples/scooter.bone) | `component member` |
 | Widen a vessel without changing its mouth | [Vase](examples/vase.bone) | `revolve` |

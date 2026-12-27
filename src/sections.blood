@@ -105,7 +105,9 @@ priv fn validate_section(rings: Vec<Vec<Point>>, line: u64) fails { Invalid } {
 priv fn read_section(body: str, vars: Vec<Binding>, line: u64) -> CrossSection fails { Invalid } {
     let text = body.trim()
     let rings: Vec<Vec<Point>> = []
-    if text.starts_with("circle ") || text.starts_with("circle\t") {
+    if text.starts_with("rounded ") || text.starts_with("rounded\t") {
+        rings.push(rounded_ring(text[8..text.len()],vars,line)?)
+    } else if text.starts_with("circle ") || text.starts_with("circle\t") {
         let radius = quantity(text[7..text.len()],vars,1,line)?
         if radius <= 0.0 { fail problem(line,"section circle needs a positive radius") }
         let circle: Vec<Point> = []

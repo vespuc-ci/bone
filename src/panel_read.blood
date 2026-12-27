@@ -1,0 +1,130 @@
+namespace bone
+
+priv fn rounded_ring(args: str, vars: Vec<Binding>, line: u64) -> Vec<Point> fails { Invalid } {
+    let fields = section_args(args,line)?
+    if fields.len() != 3 { fail problem(line,"rounded expects width,height,radius") }
+    let w = quantity(fields[0],vars,1,line)?
+    let h = quantity(fields[1],vars,1,line)?
+    let r = quantity(fields[2],vars,1,line)?
+    let x = w/2.0-r
+    let y = h/2.0-r
+    if r <= 0.0 || x < 0.0 || y < 0.0 {
+        fail problem(line,"rounded needs a positive radius no larger than half the width or height")
+    }
+    let ring: Vec<Point> = []
+    for i in 0..4 {
+        let cx = if i == 0 || i == 3 { x } else { -x }
+        let cy = if i < 2 { y } else { -y }
+        // When a straight side vanishes the next quarter owns the shared endpoint.
+        let side = if i%2 == 0 { x } else { y }
+        for j in 0..7 {
+            if j == 6 && side == 0.0 { continue }
+            let angle = TAU*(6*i+j).to_f64()/24.0
+            ring.push(xyz(cx+r*std.f64.cos(angle),cy+r*std.f64.sin(angle),0.0))
+        }
+    }
+    ring
+}
+
+priv fn panel_ring(name: str, doc: Document, line: u64) -> Vec<Point> fails { Invalid } {
+    identifier(name,line)?
+    if doc.sections.get_view(name) is .Some(s) {
+        if s.line < line {
+            if s.rings.len() != 1 { fail problem(line,"panel section '$name' must have no holes; use through instead") }
+            return s.rings[0].clone()
+        }
+    }
+    fail problem(line,"declare section '$name' before panel")
+}
+
+priv fn panel_feature(mut panel: Panel, op: str, args: str, doc: Document, vars: Vec<Binding>, line: u64) fails { Invalid } {
+    let f = section_args(args,line)?
+    let base: u64 = if op == "through" { 3 } else { 4 }
+    if f.len() != base && f.len() != base+3 {
+        let extra = if op == "through" { "" } else if op == "join" { ",height" } else { ",depth" }
+        fail problem(line,"$op expects section,x,y$extra[,count,dx,dy]")
+    }
+    let name = f[0]
+    if name == "top" || name == "bottom" { fail problem(line,"rename feature section '$name'; top and bottom select stock edges") }
+    let ring = panel_ring(name,doc,line)?
+    let x = quantity(f[1],vars,1,line)?
+    let y = quantity(f[2],vars,1,line)?
+    let depth = if op == "through" { panel.height } else { quantity(f[3],vars,1,line)? }
+    if op == "pocket" && (depth <= 0.0 || depth >= panel.height) {
+        fail problem(line,"pocket depth must be positive and less than panel thickness; use through for a full cut")
+    }
+    if depth <= 0.0 { fail problem(line,"join height must be positive") }
+    let count: u64 = 1
+    let dx = 0.0
+    let dy = 0.0
+    if f.len() > base {
+        let n = quantity(f[base],vars,0,line)?
+        if n < 1.0 || n >= SECTION_RINGS.to_f64() || n != std.f64.round(n) {
+            fail problem(line,"$op count must be an integer in 1..${SECTION_RINGS-1}")
+        }
+        count = n.to_u64()
+        dx = quantity(f[base+1],vars,1,line)?
+        dy = quantity(f[base+2],vars,1,line)?
+        if count > 1 && dx == 0.0 && dy == 0.0 { fail problem(line,"repeated $op needs a nonzero step") }
+    }
+    if panel.details.len()+count >= SECTION_RINGS { fail problem(line,"panel allows at most ${SECTION_RINGS-1} features including repeats") }
+    let vertices = panel.stock.len()+count*ring.len()
+    for detail in panel.details { vertices += detail.ring.len() }
+    if vertices > SECTION_VERTICES { fail problem(line,"panel exceeds $SECTION_VERTICES total vertices including repeats") }
+    for i in 0..count {
+        let shift = xyz(x+i.to_f64()*dx,y+i.to_f64()*dy,0.0)
+        let points: Vec<Point> = []
+        for p in ring { points.push(add(p,shift)) }
+        panel.details.push(Detail { op:op.clone(),name:name.clone(),ring:move points,depth })
+    }
+}
+
+priv fn panel_edge(mut panel: Panel, args: str, vars: Vec<Binding>, line: u64) fails { Invalid } {
+    let (selector,rest) = command(args)
+    let (kind,size_text) = command(rest)
+    if (kind != "bevel" && kind != "chamfer" && kind != "fillet") || size_text.is_empty() {
+        fail problem(line,"edge expects top|bottom|featureSection bevel|chamfer|fillet size")
+    }
+    let size = quantity(size_text,vars,1,line)?
+    if size <= 0.0 { fail problem(line,"edge size must be positive") }
+    let rim = Rim { kind,size }
+    let duplicate = "only one edge treatment allowed for '$selector'"
+    if selector == "top" {
+        if !panel.top.kind.is_empty() { fail problem(line,duplicate) }
+        panel.top = move rim
+    } else if selector == "bottom" {
+        if !panel.bottom.kind.is_empty() { fail problem(line,duplicate) }
+        panel.bottom = move rim
+    } else {
+        let found = false
+        for detail in mut panel.details {
+            if detail.name == selector {
+                if !detail.rim.kind.is_empty() { fail problem(line,duplicate) }
+                detail.rim = rim.clone()
+                found = true
+            }
+        }
+        if !found { fail problem(line,"edge '$selector' must select top, bottom or a feature section used by this panel") }
+    }
+}
+
+priv fn read_panel(args: str, doc: Document, vars: Vec<Binding>, line: u64) -> Panel fails { Invalid } {
+    let clauses = args.split(";")
+    let head = section_args(clauses[0],line)?
+    if head.len() != 2 { fail problem(line,"panel expects stockSection,thickness") }
+    let stock = panel_ring(head[0],doc,line)?
+    let height = quantity(head[1],vars,1,line)?
+    if height <= 0.0 { fail problem(line,"panel thickness must be positive") }
+    let panel = Panel { stock:move stock,height }
+    // Resolve selectors only after all copies of every feature are known.
+    let edges: Vec<str> = []
+    for i in 1..clauses.len() {
+        let (op,body) = command(clauses[i])
+        if op == "edge" { edges.push(move body) }
+        else if op == "through" || op == "pocket" || op == "join" {
+            panel_feature(mut panel,op,body,doc,vars,line)?
+        } else { fail problem(line,"panel expects through, pocket, join or edge after ';'") }
+    }
+    for edge in edges { panel_edge(mut panel,edge,vars,line)? }
+    panel
+}

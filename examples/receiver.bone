@@ -1,0 +1,44 @@
+model Alto
+control width = 240mm
+range width = 220mm,320mm
+derive side = width/2-6mm
+derive rail = width/2-22mm
+derive pitch = (width-72mm)/11
+paint shell = 0.045,0.062,0.075,0.62,0.32
+paint ash walnut = 0.34,0.14,0.06,0,0.42
+paint alloy = 0.72,0.68,0.57,0.84,0.29
+paint rubber = 0.012,0.015,0.018
+paint smoke = 0.006,0.016,0.019,0.18,0.14
+paint amber = 1,0.29,0.035
+
+# Open tray with two hardwood cheeks and four isolators.
+part foot rubber = cylinder 11mm,8mm,1.5mm | at rail,0mm,-56mm | linear 2,0mm,0mm,112mm | mirror x
+part floor shell = plate width,3mm,156mm,6mm,1mm,0mm | at 0mm,8mm,0mm
+part cheek ash = plate 12mm,52mm,156mm,5mm,0.7mm | at side,11mm,0mm | mirror x
+part rear shell = box width-24mm,52mm,3mm,0mm | at 0mm,11mm,-76.5mm
+
+# Raised stiffeners flank the vents. A flush alloy tab sits in the front lip.
+section deck = rounded width,156mm,6mm
+section vent = rounded 6mm,98mm,3mm
+section rib = rounded 5mm,116mm,2.5mm
+section recess = rounded 34mm,9mm,2mm
+part lid shell = panel deck,3mm; through vent,-5.5*pitch,5mm,12,pitch,0mm; join rib,-rail,5mm,2mm,2,2*rail,0mm; pocket recess,0mm,-61mm,1mm; edge top fillet 1.2mm; edge vent bevel 0.5mm; edge rib fillet 1mm; edge recess chamfer 0.3mm | at 0mm,63mm,0mm
+part tab alloy = plate 33.6mm,1mm,8.6mm,1.8mm,0mm,0.2mm | at 0mm,65mm,61mm
+
+# Front controls face +Z. The smoked meter seats 2 mm into the fascia.
+section face = rounded width-24mm,52mm,3mm
+section window = rounded 88mm,21mm,4mm
+section bore = circle 3.2mm
+part fascia alloy = panel face,6mm; pocket window,0mm,8mm,2mm; through bore,-rail+16mm,-12mm; edge window bevel 0.8mm; edge top fillet 1mm | at 0mm,37mm,72mm | rotate 90deg,0deg,0deg
+part meter smoke = plate 87.6mm,1.8mm,20.6mm,3.8mm,0mm,0.4mm | follow fascia.end,0mm,-2mm,-8mm
+part scale alloy = plate 0.8mm,0.2mm,4mm,0.3mm | follow meter.end,-36mm,0mm,-4mm | linear 25,3mm,0mm,0mm
+part track alloy = plate 74mm,0.2mm,0.6mm,0.2mm | follow meter.end,0mm,0mm,2mm
+part needle amber = plate 1.4mm,0.3mm,14mm,0.5mm | follow meter.end,10.5mm,0.2mm,0mm
+part key shell = plate 15mm,3mm,7mm,2mm,0mm,0.8mm | follow fascia.end,-30mm,0mm,12mm | linear 4,20mm,0mm,0mm
+part power shell = cylinder 9mm,3mm,1mm | follow fascia.end,-rail+16mm,0mm,-9mm
+part lamp amber = cylinder 1.6mm,0.5mm,0.2mm | follow power.end
+section ferrule = 3.2mm:0mm,6mm:0mm,6mm:2.5mm,5.5mm:3mm,3.8mm:3mm,3.2mm:2.4mm
+part jack shell = revolve ferrule | follow fascia.end,-rail+16mm,0mm,12mm
+part collar shell = cylinder 19mm,2mm,0.7mm | follow fascia.end,rail-18mm,0mm,0mm
+part volume alloy = cylinder 17mm,15mm,1.5mm | follow collar.end
+part index shell = plate 1.5mm,0.4mm,8mm,0.6mm | follow volume.end,0mm,0mm,-11mm
