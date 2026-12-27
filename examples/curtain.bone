@@ -14,6 +14,8 @@ param wire = 3.5mm
 style A wire = 5mm
 param rod = 11mm
 param track = 272cm
+control accessory = 0
+range accessory = 0, 1
 range count = 6, 12
 range span = 100cm, 250cm
 range side = -1, 1
@@ -26,7 +28,7 @@ param axis = eyeLevel+hole-wire-rod
 paint clothGray = 0.48,0.48,0.48,0,0.8
 paint hardware = 0.48,0.48,0.48,0,0.8
 # Pierced folds: upper eyelet edge rests on the rod. Contour is in XZ before rotation.
-part panel clothGray = pleat cloth,height,span,count,edge,hole,variation,seed | offset shift,0mm,0mm
+part panel clothGray = pleat cloth,height,span,count,edge,hole,variation,seed | offset shift,0mm,0mm | pin brooch 3/count,0.38
 contour rim = 2*hole,2*hole,2,0mm,0mm
 part eyelet hardware = loop rim,wire,0 | rotate 0deg,0deg,90deg | offset shift-span/2+(i+0.5)*pitch,eyeLevel,0mm | repeat count
 part rail hardware = cylinder rod,track,1mm | at -track/2,axis,0mm | rotate 0deg,0deg,-90deg
@@ -34,3 +36,10 @@ part collar hardware = cylinder 16mm,20mm,2mm | at track/2-8mm,axis,0mm | rotate
 part finial hardware = sphere 23mm | at track/2+8mm,axis,0mm | rotate 0deg,0deg,-90deg | mirror x
 part support hardware = cylinder 7mm,195mm,1mm | at track/2-46mm,axis,-9mm | rotate -90deg,0deg,0deg | mirror x
 part mount hardware = cylinder 29mm,9mm,2mm | at support.end | rotate -90deg,0deg,0deg | mirror x
+
+# Optional enamel clasp on the second forward crest, away from the eyelets.
+paint brass = 0.72,0.38,0.10,0.86,0.28
+paint enamel = 0.012,0.16,0.14,0.08,0.19
+component clasp = revolve 6mm:0mm,6mm:6mm,28mm:9mm,32mm:12mm,32mm:15mm,30mm:17mm
+member inset enamel = revolve 26mm:0mm,25mm:3mm,19mm:6mm,9mm:8mm,2mm:8.5mm | at 0mm,17mm,0mm
+part brooch brass = clasp | follow panel.brooch | when accessory

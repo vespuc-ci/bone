@@ -11,6 +11,7 @@ priv struct Mount { key: str, at: Point, rotation: Point }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Document {
+    patches: Map<str,Patch> = Map.new(),
     frames: Vec<Frame> = [], owners: Map<str,str> = Map.new(),
     library: str = "", import_line: u64 = 0, imported: Set<str> = Set.new(),
     picks: Vec<Pick> = [], links: Vec<MaterialLink> = [],
@@ -146,6 +147,7 @@ priv fn command(text: str) -> (str,str) {
 }
 
 priv struct Shape {
+    net: Option<Net> = .None, world_path: bool = false,
     mesh: Mesh, virtual: bool = false, start: Point, end: Point, grain_uv: bool = false,
     regions: Vec<str> = [], owners: Vec<u64> = [], open_sheet: bool = false
 }
@@ -190,6 +192,7 @@ priv fn profile_radii(text: str, vars: Vec<Binding>, line: u64) -> Profile fails
 priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
     let (kind,args) = command(text)
     if kind == "panel" { return panel_shape(read_panel(args,doc,vars,line)?,mat,line)? }
+    if kind == "tape" { return tape(args,doc,vars,mat,line)? }
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
     let origin = xyz(0.0,0.0,0.0)
     if kind == "frame" {
@@ -265,7 +268,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat"]
+    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape"]
     shapes.contains(kind)
 }
 
@@ -325,7 +328,9 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     let attached = false
     let seen: Set<str> = Set.new()
     let faces: Vec<str> = []
+    let pins: Vec<str> = []
     if mount is .Some(m) {
+        if s.world_path { fail problem(line,"tape follows a placed surface; declare it as a separate part, not a member") }
         let .Some(frame) = doc.endpoints.get_view(m.key) else { fail problem(line,"missing member frame") }
         parent = frame.to_owned()
         parent_id = doc.owners.lookup(m.key) ?? fail problem(line,"missing parent frame")
@@ -341,6 +346,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         if op == "override" { continue }
         if s.virtual && (op == "face" || (op == "from" && arg == "high")) { fail problem(line,"a frame has no surface or height") }
         if op == "face" { faces.push(arg.clone()); continue }
+        if op == "pin" { pins.push(arg.clone()); continue }
         if op == "nudge" || op == "turn" || op == "snap" { continue }
         if !seen.insert(op.clone()) { fail problem(line,"duplicate placement '$op'") }
         if op == "when" || op == "repeat" || op == "linear" || op == "arc" || op == "mirror" { continue }
@@ -379,7 +385,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
             pivot = if arg == "start" { s.start } else { s.end }
             continue
         }
-        fail problem(line,"unknown placement '$op' (at, on, follow, face, from start|end|high, offset, rotate, repeat, linear, arc, mirror)")
+        fail problem(line,"unknown placement '$op' (at, on, follow, face, pin, from start|end|high, offset, rotate, repeat, linear, arc, mirror)")
     }
     if attached && !seen.contains("from") { pivot = s.start }
     let b = Basis { x:rotate_xyz(RIGHT,rotation),y:rotate_xyz(UP,rotation),z:rotate_xyz(FRONT,rotation) }
@@ -456,6 +462,11 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         doc.owners.insert(key.clone(),name.clone())
         doc.endpoints.insert(move key,b.clone())
     }
+    if s.net is .Some(net) {
+        let patch = Patch { net:move net,basis:b.clone(),shift }
+        for pin in pins { publish_pin(mut doc,name,patch,pin,line)? }
+        doc.patches.insert(name.clone(),move patch)
+    } else if !pins.is_empty() { fail problem(line,"pin requires a skin or pleat surface") }
     if s.virtual { return }
     if doc.parts.len() >= 512 { fail problem(line,"part limit exceeded") }
     for p in mut s.mesh.points { p = add(transform(b,p),shift) }

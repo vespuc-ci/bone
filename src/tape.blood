@@ -1,0 +1,125 @@
+namespace bone
+
+// Split the UV segment at every grid crossing. One interior sample per
+// interval then visits every traversed quad, even with only two steps.
+priv fn tape_cuts(mut cuts: Vec<f64>, a: f64, b: f64, spans: u64) {
+    if a == b { return }
+    for i in 1..spans {
+        let t = (i.to_f64()/spans.to_f64()-a)/(b-a)
+        if t > 0.0 && t < 1.0 { cuts.push(t) }
+    }
+}
+
+priv fn tape_gaps(patch: Patch, u: f64, v: f64, end_u: f64, end_v: f64, line: u64) fails { Invalid } {
+    if patch.net.holes.is_empty() { return }
+    let cuts: Vec<f64> = [0.0,1.0]
+    let spans = if patch.net.closed { patch.net.cols } else { patch.net.cols-1 }
+    tape_cuts(mut cuts,u,end_u,spans)
+    tape_cuts(mut cuts,v,end_v,patch.net.rows-1)
+    cuts.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for i in 1..cuts.len() {
+        if cuts[i] == cuts[i-1] { continue }
+        let t = (cuts[i]+cuts[i-1])*0.5
+        sample_patch(patch,u+(end_u-u)*t,v+(end_v-v)*t,line)?
+    }
+}
+
+// Walking the perimeter from bottom left, across the contact point,
+// then up the right edge gives across x normal = forward, even on mirrors.
+priv fn tape_ring(mut m: Mesh, p: Point, across: Point, n: Point, width: f64, h: f64, distance: f64) {
+    let half = mul(across,width*0.5)
+    let l = sub(p,half)
+    let r = add(p,half)
+    let top_l = add(l,mul(n,h))
+    let top_r = add(r,mul(n,h))
+    let down = mul(n,-1.0)
+    let left = mul(across,-1.0)
+    let u = width/UV_SCALE
+    let z = h/UV_SCALE
+    let v = distance/UV_SCALE
+    geo_vertex(mut m,l,down,0.0,v,1.0,across)
+    geo_vertex(mut m,p,down,u*0.5,v,1.0,across)
+    geo_vertex(mut m,r,down,u,v,1.0,across)
+    geo_vertex(mut m,r,across,0.0,v,1.0,n)
+    geo_vertex(mut m,top_r,across,z,v,1.0,n)
+    geo_vertex(mut m,top_r,n,0.0,v,1.0,left)
+    geo_vertex(mut m,top_l,n,u,v,1.0,left)
+    geo_vertex(mut m,top_l,left,0.0,v,1.0,down)
+    geo_vertex(mut m,l,left,z,v,1.0,down)
+    let next = m.points.len()-9
+    if next == 0 { return }
+    for i in [0u64,1,3,5,7] {
+        let a = next-9+i
+        triangle(mut m,a,a+1,a+9)
+        triangle(mut m,a+1,a+10,a+9)
+    }
+}
+
+priv fn tape_cap(mut m: Mesh, ring: u64, sign: f64) {
+    let start = m.points.len()
+    let across = m.tangents[ring]
+    let n = mul(cross(across,m.normals[ring+5]),sign)
+    let origin = m.points[ring]
+    for i in [0u64,1,2,4,6] {
+        let p = m.points[ring+i]
+        let d = sub(p,origin)
+        let v = dot(d,m.normals[ring+5])/UV_SCALE
+        geo_vertex(mut m,p,n,dot(d,across)/UV_SCALE,v,sign,across)
+    }
+    // Fan from the bottom midpoint: no collinear triangles or T-junctions.
+    for i in 2..5 {
+        let a = start+i
+        let b = start+(i+1)%5
+        if sign > 0.0 { triangle(mut m,start+1,a,b) }
+        else { triangle(mut m,start+1,b,a) }
+    }
+}
+
+priv fn tape(args: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let f = section_args(args,line)?
+    if f.len() != 8 { fail problem(line,"tape target,u0,v0,u1,v1,width,thickness,steps") }
+    let target = f[0].trim()
+    let .Some(patch) = doc.patches.get_view(target) else { fail problem(line,"tape needs a prior skin or pleat '$target'") }
+    let u = quantity(f[1],vars,0,line)?
+    let v = quantity(f[2],vars,0,line)?
+    let end_u = quantity(f[3],vars,0,line)?
+    let end_v = quantity(f[4],vars,0,line)?
+    let width = quantity(f[5],vars,1,line)?
+    let h = quantity(f[6],vars,1,line)?
+    let steps = whole(f[7],vars,2,512,line)?
+    if width <= 0.0 || h <= 0.0 { fail problem(line,"tape width and thickness must be positive") }
+    let centers: Vec<Point> = []
+    let normals: Vec<Point> = []
+    for i in 0..=steps {
+        let t = i.to_f64()/steps.to_f64()
+        let a = if i == steps { end_u } else { u+(end_u-u)*t }
+        let b = if i == steps { end_v } else { v+(end_v-v)*t }
+        let (p,basis) = sample_patch(patch,a,b,line)?
+        if i > 0 && length(sub(p,centers[i-1])) < 1.0e-10 { fail problem(line,"collapsed tape path; change endpoints or steps") }
+        centers.push(p)
+        normals.push(basis.y)
+    }
+    tape_gaps(patch,u,v,end_u,end_v,line)?
+    let looped = patch.net.closed && std.f64.abs(end_u-u) == 1.0 && v == end_v
+    let mesh = Mesh { points:[], normals:[], indices:[], uv:[], tangents:[], material:mat }
+    // Only the station centers lie exactly on the patch. Edges span chords
+    // between stations; width extends in each sampled tangent plane.
+    let distance = 0.0
+    for i in 0..=steps {
+        let prev = if i > 0 { i-1 } else if looped { steps-1 } else { 0 }
+        let next = if i < steps { i+1 } else if looped { 1 } else { steps }
+        let side = cross(normals[i],sub(centers[next],centers[prev]))
+        if length(side) < 1.0e-10 { fail problem(line,"undefined tape direction; increase steps or change path") }
+        if i > 0 { distance += length(sub(centers[i],centers[i-1])) }
+        tape_ring(mut mesh,centers[i],unit(side),normals[i],width,h,distance)
+    }
+    if !looped {
+        tape_cap(mut mesh,0,-1.0)
+        tape_cap(mut mesh,9*steps,1.0)
+    }
+    mesh.charts.push(UvChart {
+        surface:"tape", first_index:0, index_count:mesh.indices.len(), scale:"approximate",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
+    Shape { mesh:move mesh,start:centers[0],end:centers[steps],world_path:true }
+}

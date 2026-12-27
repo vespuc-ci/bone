@@ -4,7 +4,7 @@ namespace bone
 // cannot drag later ones into a different patch. Movement is cumulative.
 priv struct Stroke {
     op: str, center: Point, axis: Point, direction: Point, radius: f64, falloff: f64,
-    strength: f64, span: f64 = 0.0, phase: f64 = 0.0
+    strength: f64, span: f64 = 0.0, phase: f64 = 0.0, reflected: bool = false
 }
 
 priv fn whole(s: str, vars: Vec<Binding>, low: u64, high: u64, line: u64) -> u64 fails { Invalid } {
@@ -46,6 +46,49 @@ priv fn stroke(text: str, vars: Vec<Binding>, line: u64) -> Stroke fails { Inval
         span:if trace { span } else { 0.0 }, phase, direction:unit(sub(end,center)) }
 }
 
+priv fn reflected_point(p: Point, plane: str) -> Point {
+    if plane == "x" { return Point { x:-p.x, y:p.y, z:p.z } }
+    if plane == "y" { return Point { x:p.x, y:-p.y, z:p.z } }
+    Point { x:p.x, y:p.y, z:-p.z }
+}
+
+priv fn append_strokes(mut ops: Vec<Stroke>, text: str, vars: Vec<Binding>, line: u64) fails { Invalid } {
+    let (prefix,body) = command(text)
+    let plane = ""
+    let term = text.clone()
+    if prefix == "pair" {
+        let (axis,rest) = command(body)
+        if axis != "x" && axis != "y" && axis != "z" { fail problem(line,"pair needs x, y or z before a local operation") }
+        plane = axis.clone()
+        term = rest.clone()
+    }
+    let (modifier,args) = command(term)
+    let scale = 1.0
+    if modifier == "vary" {
+        let comma = args.find(",") ?? args.len()
+        if comma == args.len() { fail problem(line,"vary needs seed,amount before a local operation") }
+        let seed = whole(args[0..comma],vars,0,1000000,line)?
+        let (value,rest) = command(args[comma+1..args.len()])
+        let amount = quantity(value,vars,0,line)?
+        if amount < 0.0 || amount > 1.0 { fail problem(line,"vary amount must be in 0..1") }
+        // Attenuate once per term so bounded strengths stay valid and both sides agree.
+        scale -= amount*(std.rand.splitmix_word(seed,1)%1000000).to_f64()/1000000.0
+        term = rest.clone()
+    }
+    let s = stroke(term,vars,line)?
+    s.strength *= scale
+    if !plane.is_empty() {
+        ops.push(s.clone())
+        s.center = reflected_point(s.center,plane)
+        s.axis = reflected_point(s.axis,plane)
+        s.direction = reflected_point(s.direction,plane)
+        // Cross products reverse handedness: correct rotations and gather's side coordinate.
+        if s.op == "bend" || s.op == "twist" { s.strength = -s.strength }
+        s.reflected = true
+    }
+    ops.push(move s)
+}
+
 priv fn sculpt(rest: Point, p: Point, s: Stroke) -> Point {
     if s.strength == 0.0 { return p }
     let d = sub(rest,s.center)
@@ -65,6 +108,7 @@ priv fn sculpt(rest: Point, p: Point, s: Stroke) -> Point {
     if s.op == "fold" { return add(p,mul(s.axis,w*(1.0-4.0*r2)*(1.0-0.65*t))) }
     if s.op == "gather" {
         let side = dot(radial,cross(s.axis,s.direction))/s.radius
+        if s.reflected { side = -side }
         let u = side/(0.80+0.72*t)
         let a = 10.5*u + s.phase + 2.4*t + 0.83*std.f64.sin(4.0*u-4.5*t+s.phase)
         let wave = std.f64.cos(a)-0.18*std.f64.cos(2.0*a+0.7*t)

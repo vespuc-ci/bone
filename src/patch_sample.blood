@@ -1,0 +1,83 @@
+namespace bone
+
+// Match skin_band's one-sided directions on the selected side of a crease.
+priv fn patch_axes(net: Net, k: u64, row: u64, line: u64) -> (Point,Point) fails { Invalid } {
+    let n = net.cols
+    let i = k%n
+    let j = k/n
+    let l = if i == 0 && !net.closed { k } else { j*n+(i+n-1)%n }
+    let r = if i+1 == n && !net.closed { k } else { j*n+(i+1)%n }
+    let lo = if j == 0 || (j == row && net.ridges.contains(j)) { k } else { k-n }
+    let hi = if j+1 == net.rows || (j != row && net.ridges.contains(j)) { k } else { k+n }
+    if net.holes.contains(l) { l = k }
+    if net.holes.contains(r) { r = k }
+    if net.holes.contains(lo) { lo = k }
+    if net.holes.contains(hi) { hi = k }
+    let du = surface_axis(net.pts,l,k,r,line)?
+    let dv = surface_axis(net.pts,lo,k,hi,line)?
+    let normal = unit(cross(du,dv))
+    (unit(sub(du,mul(normal,dot(normal,du)))),normal)
+}
+
+// Recover exact grid lines after normalizing and rescaling a row or column.
+priv fn patch_grid(value: f64, spans: u64) -> f64 {
+    let x = value*spans.to_f64()
+    let nearest = std.f64.floor(x+0.5)
+    if std.f64.abs(x-nearest) < 1.0e-12 { nearest } else { x }
+}
+
+// Prefer the forward cell at a grid line. A hole can remove that cell
+// while leaving its neighbour's edge (or just its corner) on the mesh.
+priv fn patch_cell(net: Net, u: f64, v: f64, line: u64) -> (u64,u64,f64,f64) fails { Invalid } {
+    let n = net.cols
+    let spans = if net.closed { n } else { n-1 }
+    let x = patch_grid(u,spans)
+    if net.closed && x == spans.to_f64() { x = 0.0 }
+    let y = patch_grid(v,net.rows-1)
+    let col = std.f64.floor(x).to_u64()
+    let row = std.f64.floor(y).to_u64()
+    for down in 0..2 {
+        if down > 0 && (row == 0 || y != row.to_f64()) { continue }
+        let j = row-down
+        if j+1 == net.rows { continue }
+        for left in 0..2 {
+            if left > 0 && (x != col.to_f64() || (col == 0 && !net.closed)) { continue }
+            let i = (col+n-left)%n
+            if i == spans { continue }
+            let a = j*n+i
+            let b = j*n+(i+1)%n
+            if net.holes.contains(a) || net.holes.contains(b) || net.holes.contains(a+n) || net.holes.contains(b+n) { continue }
+            return (a,b,x-col.to_f64()+left.to_f64(),y-j.to_f64())
+        }
+    }
+    fail problem(line,"surface sample falls in a hole; move it onto an intact quad")
+}
+
+priv fn sample_patch(patch: Patch, u: f64, v: f64, line: u64) -> (Point,Basis) fails { Invalid } {
+    if !geo_fin(u) || !geo_fin(v) || u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
+        fail problem(line,"surface coordinates u,v must both be in 0..1")
+    }
+    let (a,b,s,t) = patch_cell(patch.net,u,v,line)?
+    let n = patch.net.cols
+    // Both triangles share b and a+n. Only the opposite vertex changes.
+    let lower = s+t <= 1.0
+    let ids = [if lower { a } else { b+n },b,a+n]
+    let weights = [std.f64.abs(s+t-1.0),if lower { s } else { 1.0-t },if lower { t } else { 1.0-s }]
+    let p = xyz(0.0,0.0,0.0)
+    let x = p
+    let y = p
+    for i in 0..3 {
+        let (du,normal) = patch_axes(patch.net,ids[i],a/n,line)?
+        p = add(p,mul(patch.net.pts[ids[i]],weights[i]))
+        x = add(x,mul(du,weights[i]))
+        y = add(y,mul(normal,weights[i]))
+    }
+    let z = cross(x,y)
+    if !geo_fin(length(z)) || length(z) < 1.0e-10 { fail problem(line,"degenerate surface frame; move the sample away from the fold") }
+    y = unit(y)
+    z = unit(z)
+    x = cross(y,z)
+    // Transform all three local axes so a mirrored placement stays mirrored.
+    let world = patch.basis
+    (add(transform(world,p),patch.shift),Basis { x:transform(world,x),y:transform(world,y),z:transform(world,z) })
+}
