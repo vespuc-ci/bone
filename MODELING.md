@@ -1,10 +1,34 @@
 # Modeling with Bone
 
-Pick an example by what should happen after an edit. Pass the topics to `./out/csbone rules` for syntax and prerequisites. For instance, `./out/csbone rules on` also explains `machine` and `face`. For other topics, see the [accepted names](src/rules.blood).
+Run `./out/csbone rules` to list topics by group. Ask for just the operations you need: `./out/csbone rules on` also explains `machine` and `face`. Shared prerequisites appear once.
+
+## Start without an existing model
+
+The starter returns one complete recipe in `example`. Save it to a fresh path with `jq`. The cap follows the stem's end, so changing the height moves the cap without changing its thickness.
+
+```sh
+b=./out/csbone
+"$b" rules starter | jq -erj .example > out/peg.bone
+"$b" check out/peg.bone A
+"$b" inspect out/peg.bone A
+"$b" context out/peg.bone A control:height
+rev=$("$b" inspect out/peg.bone A | jq -er .revision)
+"$b" edit out/peg.bone A "$rev" control:height 60mm out/taller.bone
+"$b" select out/taller.bone A
+"$b" export out/taller.bone A out/taller.glb
+```
+
+`context` includes the active expression and its source (one-based line, zero-based half-open byte span). It follows field expressions, not mesh placement. The starter has no downstream fields, yet `select` shows the cap's frame at Y = 60 mm. Ask for up to 16 IDs; narrow the request if the report exceeds 16,384 bytes.
+
+Try `follow stem.edn` instead of `follow stem.end`. `check` returns `E_DOCUMENT` on stderr. Find `detail.input` on `detail.line` (5), choose `stem.end` from the message and check again. Suggestions name earlier references, not verified edits. `at` takes a position; `follow` also needs axes. A successful check doesn't judge appearance or guarantee that parts fit. Reopen the export and compare both the moving and fixed parts.
+
+## Pick an example by what should change
 
 | Goal | Example | Topics for `rules` |
 | --- | --- | --- |
 | Raise a hinge and carry the shade with it | [Lamp](examples/lamp.bone) | `anchor at rotate` |
+| Raise the top flange and adjust thread pitch | [Sewing spool](examples/spool.bone) | `revolve sweep repeat follow` |
+| Fit a taller roll without moving the base | [Towel holder](examples/towel_holder.bone) | `revolve extrude socket follow` |
 | Resize a cabinet and add shelves together | [Cabinet](examples/cabinet.bone) | `control derive range linear` |
 | Change a shade without moving its mount | [Pendant](examples/pendant.bone) | `preset when seeded` |
 | Widen a grille without widening its slots | [Radio](examples/radio.bone) | `machine cut linear` |

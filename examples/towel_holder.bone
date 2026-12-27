@@ -1,0 +1,33 @@
+model TowelHolder
+control roll_height = 275mm
+range roll_height = 200mm,330mm
+param spindle_height = roll_height + 5mm
+
+paint rubber = 0.016,0.018,0.02,0,0.88
+paint iron = 0.036,0.064,0.066,0.55,0.34
+paint brass = 0.74,0.43,0.16,0.94,0.29
+paint kraft = 0.39,0.22,0.105,0,0.91
+paint tissue = 0.94,0.91,0.83,0,0.93
+paint endgrain = 0.77,0.72,0.62,0,0.96
+paint wood walnut = 0.38,0.17,0.07,0,0.36
+
+part pad rubber = cylinder 73mm,2mm,0.6mm
+part weighted_foot iron = revolve 75mm:0mm,79mm:1mm,81mm:3mm,81mm:8mm,80mm:10mm,77mm:12mm,72mm:13mm,67mm:13mm,66mm:14mm,65mm:15mm | follow pad.end
+section trim = 81mm:5mm,81.4mm:5.3mm,81.4mm:6.7mm,81mm:7mm
+part inlay brass = revolve trim | follow weighted_foot.start,0mm,5mm,0mm
+
+section tube = 8mm:0mm,11mm:0mm,11mm:spindle_height,8mm:spindle_height
+component post = revolve tube
+socket crown = 0mm,spindle_height,0mm
+part spindle brass = post | follow weighted_foot.end
+section sleeve = 19mm:0mm,21mm:0mm,21mm:roll_height,19mm:roll_height
+part cardboard_core kraft = revolve sleeve | follow weighted_foot.end
+section winding = 21mm:0mm,60mm:0mm,60mm:roll_height,21mm:roll_height
+part paper_roll endgrain = revolve winding | follow weighted_foot.end
+section outer_ply = 60mm:0mm,61mm:0.4mm,61mm:roll_height - 0.4mm,60mm:roll_height
+part last_wrap tissue = revolve outer_ply | follow weighted_foot.end
+section peel = 0mm:-61mm,12mm:-60.5mm,24mm:-59mm,36mm:-56mm,48mm:-51mm,48.3mm:-51.65mm,36.2mm:-56.7mm,24.1mm:-59.7mm,12mm:-61.2mm,0mm:-61.7mm
+part loose_sheet tissue = extrude peel,roll_height | follow weighted_foot.end
+
+part finial wood = revolve 7.8mm:0mm,7.8mm:16mm,14mm:16mm,16mm:18mm,16mm:20mm,12mm:22mm,10mm:25mm,11mm:28mm,17mm:32mm,20mm:36mm,21mm:41mm,20mm:46mm,17mm:50mm,12mm:53mm,6mm:54mm | follow spindle.crown,0mm,-16mm,0mm
+part button brass = cylinder 6mm,1.5mm,0.6mm | follow finial.end
