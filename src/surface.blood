@@ -101,8 +101,28 @@ priv fn surface_axis(p: Vec<Point>, l: u64, k: u64, r: u64, line: u64) -> Point 
     add(unit(a),unit(b))
 }
 
+// Pleats use sampled fabric distance, not their projected span. Measure one
+// middle row across the folds and the selvage column through both hems. Sharing
+// those axes on every row keeps each UV quad oriented; other paths approximate
+// the same cloth metric. The base unit is 32 mm, as for the other cloth meshes.
+priv fn fabric_distances(net: Net) -> (Vec<f64>,Vec<f64>) {
+    let n = net.cols
+    let w = if net.closed { n+1 } else { n }
+    let row = net.rows/2
+    let across: Vec<f64> = [0.0]
+    for i in 1..w {
+        let d = length(sub(net.pts[row*n+i%n],net.pts[row*n+(i-1)%n]))
+        across.push(across[i-1]+d)
+    }
+    let down: Vec<f64> = [0.0]
+    for j in 1..net.rows {
+        down.push(down[j-1]+length(sub(net.pts[j*n],net.pts[(j-1)*n])))
+    }
+    (across,down)
+}
+
 // Each UV seam and each crease has two draw vertices but one position.
-priv fn skin_band(mut mesh: Mesh, net: Net, first: u64, last: u64, line: u64) fails { Invalid } {
+priv fn skin_band(mut mesh: Mesh, net: Net, first: u64, last: u64, line: u64, pleated: bool, across: Vec<f64>, down: Vec<f64>) fails { Invalid } {
     let n = net.cols
     let w = if net.closed { n+1 } else { n }
     let ids: Vec<u64> = []
@@ -124,10 +144,29 @@ priv fn skin_band(mut mesh: Mesh, net: Net, first: u64, last: u64, line: u64) fa
             let normal = cross(du,dv)
             if length(normal) < 1.0e-10 { fail problem(line,"degenerate surface at column $i row $j") }
             ids.push(mesh.points.len())
-            geo_vertex(mut mesh,net.pts[k],unit(normal),i.to_f64()/(w-1).to_f64(),j.to_f64()/(net.rows-1).to_f64(),1.0,du)
+            let u = if pleated { across[i]/UV_SCALE } else { i.to_f64()/(w-1).to_f64() }
+            let v = if pleated { down[j]/UV_SCALE } else { j.to_f64()/(net.rows-1).to_f64() }
+            geo_vertex(mut mesh,net.pts[k],unit(normal),u,v,1.0,du)
         }
     }
+    // The first six and last six pleat row spans include the rolled hems.
+    // Keep their index limits explicit without splitting or adding vertices.
+    let chart_start = mesh.indices.len()
+    let chart_surface = ""
     for j in 0..(last-first) {
+        if pleated {
+            let surface = if j < 6 { "lower_hem" } else if j >= net.rows-7 { "upper_hem" } else { "pleated_distance" }
+            if surface != chart_surface {
+                if !chart_surface.is_empty() && mesh.indices.len() > chart_start {
+                    mesh.charts.push(UvChart {
+                        surface:chart_surface.clone(), first_index:chart_start, index_count:mesh.indices.len()-chart_start, scale:"approximate",
+                        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+                    })
+                }
+                chart_surface = surface
+                chart_start = mesh.indices.len()
+            }
+        }
         for i in 0..(w-1) {
             let a = j*w+i
             let b = a+w
@@ -135,6 +174,12 @@ priv fn skin_band(mut mesh: Mesh, net: Net, first: u64, last: u64, line: u64) fa
             triangle(mut mesh,ids[a],ids[a+1],ids[b])
             triangle(mut mesh,ids[a+1],ids[b+1],ids[b])
         }
+    }
+    if pleated && mesh.indices.len() > chart_start {
+        mesh.charts.push(UvChart {
+            surface:chart_surface.clone(), first_index:chart_start, index_count:mesh.indices.len()-chart_start, scale:"approximate",
+            u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+        })
     }
 }
 
@@ -160,11 +205,13 @@ priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64
         for op in ops { p = sculpt(rest,p,op) }
     }
     let mesh = Mesh { points:[], normals:[], indices:[], uv:[], tangents:[], material:mat }
+    let pleated = kind == "pleat"
+    let (across,down) = if pleated { fabric_distances(net) } else { (Vec.new<f64>(),Vec.new<f64>()) }
     let start = row_center(net,0)
     let end = row_center(net,net.rows-1)
     let first: u64 = 0
-    for last in net.ridges { skin_band(mut mesh,net,first,last,line)?; first = last }
-    skin_band(mut mesh,net,first,net.rows-1,line)?
+    for last in net.ridges { skin_band(mut mesh,net,first,last,line,pleated,across,down)?; first = last }
+    skin_band(mut mesh,net,first,net.rows-1,line,pleated,across,down)?
     if net.closed {
         close_row(mut mesh,net,0,start,line)?
         close_row(mut mesh,net,net.rows-1,end,line)?

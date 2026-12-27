@@ -4,7 +4,7 @@ namespace bone
 // packed vertex/index bytes and their layout before any texture scaling.
 // A binding's value can change without invalidating the slot or its geometry.
 priv fn geometry_key(text: str, style: str, links: Vec<MaterialLink>) -> str {
-    let source = "bone-geometry-1:$VERSION:$style\n"
+    let source = "bone-geometry-2:$VERSION:$style\n"
     let at: u64 = 0
     for link in links {
         source.push(text[at..link.source.start_byte])
@@ -30,7 +30,8 @@ priv fn cached_geometry(path: str, key: str) -> Option<Buffer> needs { std.sys.F
     let n = bytes.len()-end
     if geo.ranges.len() != geo.nodes.len() { return .None }
     for r in geo.ranges {
-        if r.material >= geo.paints.len() || r.offset > n || r.count > (n-r.offset)/8 { return .None }
+        // Normals precede UVs; tangents follow them. Grain rotation reads both.
+        if r.material >= geo.paints.len() || r.offset > n || r.count > r.offset/12 || r.count > (n-r.offset)/24 { return .None }
     }
     let data = std.bytes.Bytes.with_capacity(n)
     data.push_bytes(bytes[end..bytes.len()])

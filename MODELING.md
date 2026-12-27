@@ -153,4 +153,26 @@ rev=$("$b" bindings out/chair.bone C paint:upholstery | jq -er .revision)
 
 Change `color` to `B54732` and export to a fresh name with the same options. `geometry_builds` stays at zero on the second export; `material_bakes` counts new bakes, not cushions. A width edit rebuilds geometry, not the weave. Move the model and its relative files together. Keep the private, disposable cache separate. Use `--size` for recipe resolution (256–2048, default 512), not for physical scale.
 
-Only `fiber/1` Standard cloth is supported. The GLB embeds sRGB base color, +Y tangent normals and linear occlusion, roughness and metallic (R/G/B), without the old paint factors. Height is an alternative to the normal map; sheen and anisotropy are not exported. The report lists omitted channels and any parts with approximate or unknown regions. See `csbone rules material` for the short form.
+For `fiber/1` cloth use Standard, not Layered. The GLB embeds sRGB base color, +Y tangent normals and linear occlusion, roughness and metallic (R/G/B), without the old paint factors. Height is an alternative to the normal map; sheen and anisotropy are not exported.
+
+## Change only the tabletop
+
+The console uses `tabletop` for the slab and `timber` for the case. A binding follows a paint, not a triangle selection. Use distinct paint names for regions you want to edit independently. Leave them unbound for ordinary paint or built-in textures.
+
+Copy `examples/console_table.bone` and `examples/supports.bone` together into `out/`. Add `material tabletop = walnut/manifest.json` to the model for a finished native `fiber/surface/1` package. Keep the maps beside the manifest. No generator is needed. Use a full square native bake, not a channel subset or a renderer-specific packing. For editable wood, replace the path with `walnut.fiber` containing `family = walnut` and export with the same cache and generator flags as above. Surface recipes use `surface bake`, not a cloth profile. For recipes with external image inputs, bind a finished package instead.
+
+Run `csbone bindings out/console_table.bone C paint:tabletop` and compare the indexed charts after editing `control:width`. Chart lengths describe the source UVs. Export converts each axis to the bound tile repeat in mm. Rounded box caps run source U along local X. Fiber walnut, oak and pine have grain along V, so Bone rotates metric charts and their tangent frames a quarter turn: exported V follows source U. `TANGENT.xyz` and `TANGENT.w * cross(NORMAL,TANGENT.xyz)` give the exported U and V directions.
+
+The middle band follows the rim and is approximate. The rolled transitions contract near the corners and have unknown scale. Pleats measure across a sampled middle row and along one side, not across the projected span. Folds and hems can stretch locally. Cushion crowns are approximate; rolled cushion edges and unsupported charts have unknown scale. A part can appear in both warning lists.
+
+## Use maps without Fiber
+
+Point `material tabletop` at a local JSON file like this. Paths start at the JSON file and must stay inside the project.
+
+Use non-interlaced PNGs with only IHDR, IDAT and IEND chunks. Strip extra metadata before binding.
+
+```json
+{"schema":"bone/maps/1","pixels":512,"tile_mm":100,"base_color":"color.png","normal":"normal.png","orm":"orm.png"}
+```
+
+Supply three distinct square RGB8 PNGs of the stated size (256–2048 pixels, 1–2000 mm repeat). Use sRGB color, linear tangent-space +Y normals and linear occlusion/roughness/metallic in RGB order. For glass, add both `"transmission":0.9` and `"ior":1.52` (ranges 0–1 and 1–2.5). Bone also reads these constants from native Fiber fields. Viewers need `KHR_materials_transmission` and `KHR_materials_ior` for that appearance. This is a thin surface, not volumetric absorption or a thickness simulation.

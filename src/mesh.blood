@@ -61,6 +61,34 @@ priv fn finish_mesh(mut mesh: Mesh, name: str) fails { Invalid } {
             fail Invalid { code: "E_TANGENT", message: "$name: invalid tangent at vertex $i" }
         }
     }
+    // Non-empty charts must partition the complete primitive index stream.
+    // This catches gaps when a generator has mixed known and unknown regions.
+    let covered: u64 = 0
+    let base_u: f64 = 0.0
+    let base_v: f64 = 0.0
+    for chart in mesh.charts {
+        if chart.index_count == 0 || chart.first_index != covered || covered+chart.index_count > mesh.indices.len() {
+            fail Invalid { code:"E_UV_CHART", message:"$name: invalid chart index range at $covered" }
+        }
+        if chart.scale != "exact" && chart.scale != "approximate" && chart.scale != "unknown" {
+            fail Invalid { code:"E_UV_CHART", message:"$name: unknown chart scale '${chart.scale}'" }
+        }
+        if chart.scale != "unknown" {
+            let .Some(u) = chart.u_mm_per_uv else { fail Invalid { code:"E_UV_CHART", message:"$name: missing U metric" } }
+            let .Some(v) = chart.v_mm_per_uv else { fail Invalid { code:"E_UV_CHART", message:"$name: missing V metric" } }
+            if !std.f64.is_finite(u) || !std.f64.is_finite(v) || u <= 0.0 || v <= 0.0 {
+                fail Invalid { code:"E_UV_CHART", message:"$name: invalid chart metric" }
+            }
+            if base_u == 0.0 { base_u = u; base_v = v }
+            else if u != base_u || v != base_v {
+                fail Invalid { code:"E_UV_CHART", message:"$name: known charts must share one base metric" }
+            }
+        }
+        covered += chart.index_count
+    }
+    if !mesh.charts.is_empty() && covered != mesh.indices.len() {
+        fail Invalid { code:"E_UV_CHART", message:"$name: charts cover $covered of ${mesh.indices.len()} indices" }
+    }
     for i in 0..(mesh.indices.len()/3) {
         let a = mesh.indices[3*i].to_u64()
         let b = mesh.indices[3*i+1].to_u64()

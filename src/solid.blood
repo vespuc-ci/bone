@@ -275,22 +275,32 @@ priv fn flat_box(w: f64, h: f64, d: f64, mat: u64) -> Mesh {
         for side in 0..2 {
             let n = mul(axes[i],if side == 0 { 1.0 } else { -1.0 })
             let center = add(mul(UP,h*0.5),mul(n,sizes[i]*0.5))
-            let v = cross(n,axes[a])
+            // Wood grain follows local X wherever X lies in the face. End
+            // faces use local Z rather than pretending X is a valid tangent.
+            let u = if i == 0 { FRONT } else { RIGHT }
+            let v = cross(n,u)
+            let position_v = cross(n,axes[a])
             let k = mesh.points.len()
+            let first_index = mesh.indices.len()
             for j in 0..4 {
                 let x = (j%2).to_f64()
                 let y = (j/2).to_f64()
-                let p = add(center,add(mul(axes[a],(x-0.5)*sizes[a]),mul(v,(y-0.5)*sizes[b])))
-                geo_vertex(mut mesh,p,n,x*sizes[a]/UV_SCALE,y*sizes[b]/UV_SCALE,1.0,axes[a])
+                let p = add(center,add(mul(axes[a],(x-0.5)*sizes[a]),mul(position_v,(y-0.5)*sizes[b])))
+                geo_vertex(mut mesh,p,n,dot(p,u)/UV_SCALE,dot(p,v)/UV_SCALE,1.0,u)
             }
             triangle(mut mesh,k,k+1,k+2)
             triangle(mut mesh,k+1,k+3,k+2)
+            let surface = if i == 0 {
+                if side == 0 { "right_end" } else { "left_end" }
+            } else if i == 1 {
+                if side == 0 { "top" } else { "bottom" }
+            } else if side == 0 { "front" } else { "back" }
+            mesh.charts.push(UvChart {
+                surface, first_index, index_count:mesh.indices.len()-first_index, scale:"exact",
+                u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+            })
         }
     }
-    mesh.charts.push(UvChart {
-        surface:"flat_faces", first_index:0, index_count:mesh.indices.len(), scale:"exact",
-        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
-    })
     mesh
 }
 
@@ -335,7 +345,32 @@ priv fn geo_box_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
         let outline = geo_box_outline(w*0.5-insets[j], d*0.5-insets[j], std.num.max(b*0.025,b-insets[j]))
         for p in outline { grid.push(xyz(p.x, ys[j], p.z)) }
     }
-    grid_mesh(grid,rows,cols,mat)
+    let mesh = grid_mesh(grid,rows,cols,mat)
+    let side_count = (rows-1)*cols*6
+    let cap_count = cols*3
+    // The middle strip follows the measured rim. Corner arcs contract toward
+    // both caps, so do not claim a scale on the rolled transitions.
+    let band_start = (rows/2-1)*cols*6
+    let band_end = band_start+cols*6
+    mesh.charts.push(UvChart {
+        surface:"bottom_roll", first_index:0, index_count:band_start, scale:"unknown"
+    })
+    mesh.charts.push(UvChart {
+        surface:"rim", first_index:band_start, index_count:band_end-band_start, scale:"approximate",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
+    mesh.charts.push(UvChart {
+        surface:"top_roll", first_index:band_end, index_count:side_count-band_end, scale:"unknown"
+    })
+    mesh.charts.push(UvChart {
+        surface:"bottom_cap", first_index:side_count, index_count:cap_count, scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
+    mesh.charts.push(UvChart {
+        surface:"top_cap", first_index:side_count+cap_count, index_count:cap_count, scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
+    mesh
 }
 
 // Keep U fixed along each column; measure arc length on the middle ring.

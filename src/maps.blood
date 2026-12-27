@@ -1,0 +1,245 @@
+namespace bone
+
+// Independent maps have fixed semantics: RGB8 base_color is sRGB, RGB8
+// normal is tangent-space OpenGL +Y, and RGB8 ORM is linear with occlusion,
+// roughness and metallic in R, G and B respectively. Paths are relative to
+// this manifest and remain confined to the model directory by cloth_file.
+@derive(std.Json)
+priv struct IndependentManifest {
+    schema: str, pixels: u64, tile_mm: f64,
+    base_color: str, normal: str, orm: str,
+    @std.Json(omit_empty) transmission: Option<f64> = .None,
+    @std.Json(omit_empty) ior: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct SurfaceField {
+    id: str, kind: str = "number", unit: str, default_value: str, effective: str = "",
+    bounds: Vec<f64> = [], @std.Json(omit_empty) channels: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct SurfaceManifest {
+    schema: str, version: str, family: str, pixels: u64, baked: bool,
+    tile_mm: f64, height_scale_mm: f64, fields: Vec<SurfaceField>, layers: Vec<ClothLayer>
+}
+
+priv fn map_error(field: str, message: str) -> Invalid {
+    Invalid { code:"E_MAP", message:"$field: $message", detail:.Some(Diagnostic { line:0, channel:field.clone() }) }
+}
+
+priv fn check_map_size(pixels: u64, tile_mm: f64) fails { Invalid } {
+    if pixels < 256 || pixels > 2048 { fail map_error("pixels","expected 256..2048") }
+    if !(tile_mm >= 1.0 && tile_mm <= 2000.0) { fail map_error("tile_mm","expected 1..2000 mm") }
+}
+
+priv fn check_surface_layer(m: SurfaceManifest, layer: ClothLayer, field: str) fails { Invalid } {
+    let compose = match layer.purpose {
+        "normal" => "tangent_opengl_y_plus",
+        "height_mm" => "alternative_to_normal",
+        "local_occlusion" => "optional_separate",
+        "coverage" => "authoring_only",
+        "base_color" | "roughness" | "metallic" => "set",
+        _ => fail map_error("${field}.purpose","unsupported surface channel '${layer.purpose}'"),
+    }
+    let role = if layer.purpose == "coverage" { "mask" } else { "surface" }
+    let space = if layer.purpose == "base_color" { "sRGB" } else { "linear" }
+    let bits: u64 = if layer.purpose == "height_mm" { 16 } else { 8 }
+    let scale = if layer.purpose == "height_mm" { m.height_scale_mm } else { 1.0 }
+    if layer.role != role { fail map_error("${field}.role","expected $role for ${layer.purpose}") }
+    if layer.pixels != m.pixels { fail map_error("${field}.pixels","expected ${m.pixels}") }
+    if layer.repeat_mm != m.tile_mm { fail map_error("${field}.repeat_mm","expected ${m.tile_mm} mm") }
+    if layer.color_space != space { fail map_error("${field}.color_space","expected $space") }
+    if layer.bits != bits { fail map_error("${field}.bits","expected $bits") }
+    if layer.compose != compose { fail map_error("${field}.compose","expected $compose") }
+    if layer.scale != scale { fail map_error("${field}.scale","expected $scale") }
+    if layer.bias != 0.0 { fail map_error("${field}.bias","expected 0") }
+    if !safe_relative(layer.file) { fail map_error("${field}.file","expected a relative map path without '..'") }
+}
+
+priv fn check_surface_manifest(m: SurfaceManifest) fails { Invalid } {
+    if m.schema != "fiber/surface/1" { fail map_error("schema","expected fiber/surface/1") }
+    if !m.baked { fail map_error("baked","provide a finished native square bake, not a plan or preview") }
+    if m.version.trim().is_empty() { fail map_error("version","expected a Fiber version") }
+    if m.family.trim().is_empty() { fail map_error("family","expected a Fiber family") }
+    check_map_size(m.pixels,m.tile_mm)?
+    if !std.f64.is_finite(m.height_scale_mm) || m.height_scale_mm <= 0.0 {
+        fail map_error("height_scale_mm","expected a positive height scale")
+    }
+    let required: Vec<str> = ["base_color","normal","height_mm","roughness","metallic"]
+    let purposes: Set<str> = Set.new()
+    let files: Set<str> = Set.new()
+    for i in 0..m.layers.len() {
+        let layer = m.layers[i]
+        let field = "layers[$i]"
+        check_surface_layer(m,layer,field)?
+        if layer.purpose != "coverage" && !purposes.insert(layer.purpose.clone()) {
+            fail map_error("${field}.purpose","duplicate ${layer.purpose}")
+        }
+        if !files.insert(std.path.normalize(layer.file)) {
+            fail map_error("${field}.file","duplicate map ${layer.file}")
+        }
+    }
+    for purpose in required {
+        if !purposes.contains(purpose) { fail map_error("layers","missing native surface map '$purpose'") }
+    }
+}
+
+priv fn surface_optical(field: SurfaceField, path: str, unit: str, lo: f64, hi: f64) -> f64 fails { Invalid } {
+    if field.kind != "number" { fail map_error("${path}.kind","expected number") }
+    if field.unit != unit { fail map_error("${path}.unit","expected $unit") }
+    if field.bounds.len() != 2 || field.bounds[0] != lo || field.bounds[1] != hi {
+        fail map_error("${path}.bounds","expected [$lo, $hi]")
+    }
+    if !field.channels.is_empty() { fail map_error("${path}.channels","optical constants cannot be texture channels") }
+    let value = std.num.parse_f64(field.effective) catch {
+        std.Malformed { .. } => fail map_error("${path}.effective","expected a numeric effective value"),
+    }
+    if !std.f64.is_finite(value) || value < lo || value > hi {
+        fail map_error("${path}.effective","expected $lo..$hi")
+    }
+    value
+}
+
+// Fiber stores optical constants in fields, not PNGs. Absence stays absence;
+// Bone never invents transmission or IOR from the surface family.
+priv fn surface_optics(m: SurfaceManifest) -> (f64,f64,bool) fails { Invalid } {
+    let transmission: f64 = 0.0
+    let ior: f64 = 1.5
+    let has_transmission = false
+    let has_ior = false
+    let has_thickness = false
+    for i in 0..m.fields.len() {
+        let field = m.fields[i]
+        let path = "fields[$i]"
+        match field.id {
+            "transmission" => {
+                if has_transmission { fail map_error("${path}.id","duplicate transmission") }
+                transmission = surface_optical(field,path,"ratio",0.0,1.0)?
+                has_transmission = true
+            },
+            "ior" => {
+                if has_ior { fail map_error("${path}.id","duplicate ior") }
+                ior = surface_optical(field,path,"dimensionless",1.0,2.5)?
+                has_ior = true
+            },
+            "thickness_mm" => {
+                if has_thickness { fail map_error("${path}.id","duplicate thickness_mm") }
+                has_thickness = true
+            },
+            _ => (),
+        }
+    }
+    if has_transmission != has_ior {
+        fail map_error("fields","transmission and ior must be supplied together")
+    }
+    (transmission,ior,has_thickness)
+}
+
+priv fn read_surface_maps(root: str, relative: str, data: std.bytes.Bytes) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let m = std.json.decode_bytes<SurfaceManifest>(data.view_of()) catch {
+        std.json.Bad { at,field,expected,.. } => {
+            fail map_error(field ?? "manifest","expected $expected at byte $at; provide a finished native square surface bake")
+        }
+    }
+    check_surface_manifest(m)?
+    let (transmission,ior,has_thickness) = surface_optics(m)?
+    let dir = std.path.parent(relative) ?? ""
+    let n = m.pixels
+    let color = std.bytes.Bytes.new()
+    let normal = std.bytes.Bytes.new()
+    let orm: Vec<u8> = Vec.filled(n*(3*n+1),0)
+    // Native surface packages need not contain occlusion. White is the glTF
+    // neutral value; roughness and metallic are required and always packed.
+    for y in 0..n {
+        for x in 0..n { orm[y*(3*n+1)+1+3*x] = 255 }
+    }
+    for i in 0..m.layers.len() {
+        let layer = m.layers[i]
+        let field = "layers[$i].file"
+        let image = cloth_file(root,std.path.join(dir,layer.file),16*1024*1024,field)?
+        let rows = cloth_rows(image.view_of(),n,layer,field)?
+        match layer.purpose {
+            "base_color" => color = move image,
+            "normal" => normal = move image,
+            "local_occlusion" => pack_channel(mut orm,rows,n,0),
+            "roughness" => pack_channel(mut orm,rows,n,1),
+            "metallic" => pack_channel(mut orm,rows,n,2),
+            _ => (),
+        }
+    }
+    let unrepresented: Vec<str> = ["height_mm"]
+    if has_thickness { unrepresented.push("thickness_mm") }
+    for field in m.fields {
+        match field.id {
+            "emission_color" | "luminance_cd_m2" | "subsurface" | "scattering_mm" => unrepresented.push(field.id.clone()),
+            _ => (),
+        }
+    }
+    Cloth {
+        color:move color, normal:move normal, orm:png(n,orm.view_of()),
+        repeat_mm:m.tile_mm, pixels:n, version:move m.version,
+        grain_v:m.family == "walnut" || m.family == "pine" || m.family == "oak",
+        transmission, ior, unrepresented:move unrepresented
+    }
+}
+
+priv fn independent_layer(file: str, purpose: str, pixels: u64, tile_mm: f64) -> ClothLayer {
+    let color_space = if purpose == "base_color" { "sRGB" } else { "linear" }
+    let compose = match purpose {
+        "normal" => "tangent_opengl_y_plus",
+        "orm" => "occlusion_roughness_metallic",
+        _ => "set",
+    }
+    ClothLayer {
+        role:"external", file:file.clone(), purpose:purpose.clone(), pixels,
+        repeat_mm:tile_mm, color_space, bits:8, compose, scale:1.0, bias:0.0
+    }
+}
+
+priv fn read_independent_map(root: str, dir: str, layer: ClothLayer) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let field = layer.purpose.clone()
+    if !safe_relative(layer.file) { fail map_error(field,"expected a relative map path without '..'") }
+    let image = cloth_file(root,std.path.join(dir,layer.file),16*1024*1024,field)?
+    let _ = cloth_rows(image.view_of(),layer.pixels,layer,field)?
+    image
+}
+
+priv fn read_independent_maps(root: str, relative: str, data: std.bytes.Bytes) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let m = std.json.decode_bytes<IndependentManifest>(data.view_of()) catch {
+        std.json.Bad { at,field,expected,.. } => {
+            fail map_error(field ?? "manifest","expected $expected at byte $at; provide an independent RGB8 map manifest")
+        }
+    }
+    if m.schema != "bone/maps/1" { fail map_error("schema","expected bone/maps/1") }
+    check_map_size(m.pixels,m.tile_mm)?
+    if m.transmission.is_some() != m.ior.is_some() {
+        fail map_error("optics","transmission and ior must be supplied together")
+    }
+    let transmission = m.transmission ?? 0.0
+    let ior = m.ior ?? 1.5
+    if m.transmission.is_some() {
+        if !std.f64.is_finite(transmission) || transmission < 0.0 || transmission > 1.0 {
+            fail map_error("transmission","expected 0..1")
+        }
+        if !std.f64.is_finite(ior) || ior < 1.0 || ior > 2.5 {
+            fail map_error("ior","expected 1..2.5")
+        }
+    }
+    let files: Vec<str> = [m.base_color.clone(),m.normal.clone(),m.orm.clone()]
+    let unique: Set<str> = Set.new()
+    for file in files {
+        if !safe_relative(file) { fail map_error("maps","expected relative map paths without '..'") }
+        if !unique.insert(std.path.normalize(file)) { fail map_error("maps","use a distinct file for each RGB channel contract") }
+    }
+    let dir = std.path.parent(relative) ?? ""
+    let color = read_independent_map(root,dir,independent_layer(m.base_color,"base_color",m.pixels,m.tile_mm))?
+    let normal = read_independent_map(root,dir,independent_layer(m.normal,"normal",m.pixels,m.tile_mm))?
+    let orm = read_independent_map(root,dir,independent_layer(m.orm,"orm",m.pixels,m.tile_mm))?
+    Cloth {
+        color:move color, normal:move normal, orm:move orm,
+        repeat_mm:m.tile_mm, pixels:m.pixels, version:"bone/maps/1",
+        transmission, ior, unrepresented:[]
+    }
+}
