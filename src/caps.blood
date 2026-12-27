@@ -1,0 +1,129 @@
+namespace bone
+
+priv fn cap_turn(a: Point, b: Point, c: Point) -> f64 {
+    (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
+}
+
+// A bridge endpoint can occur several times on the joined rim. Choose the
+// occurrence whose interior wedge contains the proposed cut.
+priv fn cap_inside(a: Point, b: Point, c: Point, target: Point) -> bool {
+    let incoming = cap_turn(a,b,target) > 0.0
+    let outgoing = cap_turn(b,c,target) > 0.0
+    if cap_turn(a,b,c) < 0.0 { incoming || outgoing } else { incoming && outgoing }
+}
+
+priv fn cap_blocked(a: Point, b: Point, c: Point, d: Point) -> bool {
+    if std.num.max(c.x,d.x) < a.x || std.num.min(c.x,d.x) > b.x ||
+       std.num.max(c.y,d.y) < std.num.min(a.y,b.y) ||
+       std.num.min(c.y,d.y) > std.num.max(a.y,b.y) { return false }
+    cap_turn(a,b,c)*cap_turn(a,b,d) <= 0.0 && cap_turn(c,d,a)*cap_turn(c,d,b) <= 0.0
+}
+
+// Process holes from left to right. From the leftmost (then lowest)
+// point of this hole, a leftward cut cannot cross any unjoined hole.
+priv fn cap_bridge(points: Vec<Point>, rim: Vec<u64>, hole: Point, line: u64) -> u64 fails { Invalid } {
+    let n = rim.len()
+    let best = n
+    let distance = 0.0
+    for i in 0..n {
+        let v = rim[i]
+        let p = points[v]
+        if p.x > hole.x || (p.x == hole.x && p.y >= hole.y) { continue }
+        let delta = sub(p,hole)
+        let cost = dot(delta,delta)
+        if best != n && cost >= distance { continue }
+        if !cap_inside(points[rim[(i+n-1)%n]],p,points[rim[(i+1)%n]],hole) { continue }
+        let visible = for j in 0..n {
+            let a = rim[j]
+            let b = rim[(j+1)%n]
+            if a != v && b != v && cap_blocked(p,hole,points[a],points[b]) {
+                break false
+            }
+        } else { true }
+        if visible { best = i; distance = cost }
+    }
+    if best == n { fail problem(line,"cannot bridge section hole; check clearance between rings") }
+    best
+}
+
+// Keep collinear boundary vertices: a point on the proposed diagonal
+// blocks the ear too. Only repeated copies of its own corners are exempt.
+priv fn cap_ear(points: Vec<Point>, rim: Vec<u64>, next: Vec<u64>, i: u64) -> bool {
+    let j = next[i]
+    let k = next[j]
+    let a = points[rim[i]]
+    let b = points[rim[j]]
+    let c = points[rim[k]]
+    if cap_turn(a,b,c) <= 0.0 { return false }
+    let t = next[k]
+    while t != i {
+        let v = rim[t]
+        if v != rim[i] && v != rim[j] && v != rim[k] {
+            let p = points[v]
+            if cap_turn(a,b,p) >= 0.0 && cap_turn(b,c,p) >= 0.0 && cap_turn(c,a,p) >= 0.0 { return false }
+        }
+        t = next[t]
+    }
+    true
+}
+
+// Validated CCW exterior and CW holes. Each bridge is walked both ways,
+// so clipping consecutive triples leaves exactly the original boundary.
+priv fn cap_indices(rings: Vec<Vec<Point>>, line: u64) -> Vec<u64> fails { Invalid } {
+    if rings.is_empty() { fail problem(line,"section cap needs an outer ring") }
+    let points: Vec<Point> = []
+    let rim: Vec<u64> = []
+    let holes: Vec<(u64,u64,u64)> = []
+    for ring in rings {
+        let start = points.len()
+        let left = start
+        for p in ring {
+            if points.len() == 1024 { fail problem(line,"section cap exceeds 1024 vertices") }
+            if start == 0 { rim.push(points.len()) }
+            if points.len() == start || p.x < points[left].x || (p.x == points[left].x && p.y < points[left].y) {
+                left = points.len()
+            }
+            points.push(p)
+        }
+        if ring.len() < 3 { fail problem(line,"section cap needs at least three vertices per ring") }
+        if start != 0 { holes.push((left,start,ring.len())) }
+    }
+    holes.sort_by { a,b =>
+        let p = points[a.0]
+        let q = points[b.0]
+        if p.x == q.x && p.y == q.y { .Equal }
+        else if p.x < q.x || (p.x == q.x && p.y < q.y) { .Less } else { .Greater }
+    }
+    for (left,start,size) in holes {
+        let at = cap_bridge(points,rim,points[left],line)?
+        let joined = rim.slice(0,at+1)
+        for j in 0..=size { joined.push(start+(left-start+j)%size) }
+        for j in at..rim.len() { joined.push(rim[j]) }
+        rim = move joined
+    }
+
+    let next: Vec<u64> = []
+    for i in 0..rim.len() { next.push((i+1)%rim.len()) }
+    let triangles: Vec<u64> = []
+    let remaining = rim.len()
+    let cursor: u64 = 0
+    let misses: u64 = 0
+    while remaining > 2 {
+        let mid = next[cursor]
+        if !cap_ear(points,rim,next,cursor) {
+            misses += 1
+            if misses == remaining { fail problem(line,"cannot triangulate section cap without degenerate faces") }
+            cursor = mid
+            continue
+        }
+        let end = next[mid]
+        triangles.push(rim[cursor])
+        triangles.push(rim[mid])
+        triangles.push(rim[end])
+        next[cursor] = end
+        cursor = end
+        remaining -= 1
+        misses = 0
+    }
+    triangles
+}

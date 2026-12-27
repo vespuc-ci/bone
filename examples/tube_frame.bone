@@ -1,0 +1,9 @@
+model TubeFrame
+paint steel = 0.32,0.36,0.39,0.9,0.28
+param rise = 320mm
+range rise = 220mm,520mm
+param wall = 2mm
+section tube = circle 12mm
+# A single U bend with two straight legs. No caps at the tangent joins.
+path hoop = (0mm,0mm,0mm), line (0mm,rise,0mm), arc (120mm,rise+120mm,0mm) (240mm,rise,0mm), line (240mm,0mm,0mm)
+part frame steel = sweep tube, hoop, wall wall

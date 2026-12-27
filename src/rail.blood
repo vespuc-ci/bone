@@ -1,0 +1,153 @@
+namespace bone
+
+priv struct Rail { frames: Vec<RailFrame>, line: u64 }
+priv struct RailFrame { center: Point, axis: Point, across: Point, t: f64 }
+
+priv const RAIL_EPS: f64 = 1.0e-7
+priv const RAIL_LIMIT: u64 = 1024
+
+priv fn rail_direction(v: Point, line: u64) -> Point fails { Invalid } {
+    if length(v) <= RAIL_EPS { fail problem(line,"path needs distinct points and nonzero tangents") }
+    unit(v)
+}
+
+priv fn rail_start(mut rail: Rail, center: Point, axis: Point) fails { Invalid } {
+    if !rail.frames.is_empty() {
+        let last = rail.frames[rail.frames.len()-1]
+        if length(sub(last.axis,axis)) > 1.0e-5 {
+            fail problem(rail.line,"path segments must join tangentially in the same direction")
+        }
+        return
+    }
+    let ref_axis = if std.f64.abs(axis.x) < 0.99 { RIGHT } else { UP }
+    let across = unit(sub(ref_axis,mul(axis,dot(axis,ref_axis))))
+    rail.frames.push(RailFrame { center,axis,across,t:0.0 })
+}
+
+priv fn rail_step(mut rail: Rail, center: Point, axis: Point) fails { Invalid } {
+    if rail.frames.len() >= RAIL_LIMIT { fail problem(rail.line,"path exceeds $RAIL_LIMIT sampled planes") }
+    let prev = rail.frames[rail.frames.len()-1]
+    let distance = length(sub(center,prev.center))
+    let cosine = dot(prev.axis,axis)
+    if distance <= RAIL_EPS || cosine <= 0.0 {
+        fail problem(rail.line,"path has a collapsed step or sharp turn; split or smooth the curve")
+    }
+    // Minimal rotation taking the old tangent to the new one. Project out roundoff.
+    let bisector = add(prev.axis,axis)
+    let v = sub(prev.across,mul(bisector,dot(prev.across,axis)/(1.0+cosine)))
+    let across = unit(sub(v,mul(axis,dot(v,axis))))
+    rail.frames.push(RailFrame { center,axis,across,t:prev.t+distance })
+}
+
+// Include the authored through point exactly, even on a major arc.
+priv fn rail_arc_span(mut rail: Rail, origin: Point, normal: Point, a: Point, b: Point) fails { Invalid } {
+    let r = sub(a,origin)
+    let s = sub(b,origin)
+    let forward = cross(normal,r)
+    let angle = std.f64.atan2(dot(forward,s),dot(r,s))
+    if angle < 0.0 { angle += TAU }
+    let steps = std.num.max(1,std.f64.ceil(angle*128.0/TAU).to_u64())
+    for i in 1..=steps {
+        let theta = angle*i.to_f64()/steps.to_f64()
+        let radial = add(mul(r,std.f64.cos(theta)),mul(forward,std.f64.sin(theta)))
+        let p = if i == steps { b } else { add(origin,radial) }
+        rail_step(mut rail,p,unit(cross(normal,sub(p,origin))))?
+    }
+}
+
+priv fn rail_arc(mut rail: Rail, a: Point, b: Point, c: Point) fails { Invalid } {
+    let u = sub(b,a)
+    let v = sub(c,a)
+    let n = cross(u,v)
+    if length(sub(c,b)) <= RAIL_EPS || length(u) <= RAIL_EPS || length(v) <= RAIL_EPS ||
+        length(n) <= 1.0e-8*length(u)*length(v) {
+        fail problem(rail.line,"path arc needs three distinct non-collinear points")
+    }
+    let normal = unit(n)
+    let offset = add(mul(cross(v,normal),dot(u,u)),mul(cross(normal,u),dot(v,v)))
+    let origin = add(a,mul(offset,0.5/length(n)))
+    let axis = unit(cross(normal,sub(a,origin)))
+    rail_start(mut rail,a,axis)?
+    rail_arc_span(mut rail,origin,normal,a,b)?
+    rail_arc_span(mut rail,origin,normal,b,c)?
+}
+
+priv fn rail_spline(mut rail: Rail, a: Point, b: Point, c: Point, d: Point) fails { Invalid } {
+    let u = sub(b,a)
+    let v = sub(c,b)
+    let w = sub(d,c)
+    let axis = rail_direction(u,rail.line)?
+    rail_start(mut rail,a,axis)?
+    let prev = a
+    let derivative = u
+    for i in 1..=32 {
+        let t = i.to_f64()/32.0
+        let s = 1.0-t
+        let p = cubic(a,b,c,d,t)
+        let chord = sub(p,prev)
+        let left = add(mul(u,s),mul(v,t))
+        let right = add(mul(v,s),mul(w,t))
+        let next = add(mul(left,s),mul(right,t))
+        // The derivative is a quadratic Bezier. Its three controls on this
+        // interval must all advance along the chord, excluding hidden cusps.
+        let middle = add(mul(left,s+1.0/32.0),mul(right,t-1.0/32.0))
+        if dot(derivative,chord) <= 0.0 || dot(middle,chord) <= 0.0 || dot(next,chord) <= 0.0 {
+            fail problem(rail.line,"path spline stalls or reverses; adjust control points or split the curve")
+        }
+        let tangent_axis = rail_direction(next,rail.line)?
+        rail_step(mut rail,p,tangent_axis)?
+        derivative = next
+        prev = p
+    }
+}
+
+priv fn rail_points(args: str, vars: Vec<Binding>, line: u64) -> Vec<Point> fails { Invalid } {
+    let points: Vec<Point> = []
+    let start: u64 = 0
+    let depth: u64 = 0
+    for i in 0..args.len() {
+        let ch = args.byte(i)
+        if ch == 40 { depth += 1 }
+        if ch == 41 {
+            if depth == 0 { fail problem(line,"unexpected ')' in path") }
+            depth -= 1
+            if depth == 0 {
+                let text = tuple_body(args[start..i+1].trim(),line)?
+                points.push(triple(text,vars,1,line)?)
+                start = i+1
+            }
+        }
+    }
+    if !args[start..args.len()].trim().is_empty() { fail problem(line,"expected path tuple (x,y,z)") }
+    points
+}
+
+priv fn read_path(body: str, vars: Vec<Binding>, line: u64) -> Rail fails { Invalid } {
+    let fields = section_args(body,line)?
+    if fields.len() < 2 { fail problem(line,"path needs a start point and at least one segment") }
+    let a = triple(tuple_body(fields[0],line)?,vars,1,line)?
+    let rail = Rail { frames:[],line }
+    for i in 1..fields.len() {
+        let (kind,args) = command(fields[i])
+        let pts = rail_points(args,vars,line)?
+        if kind == "line" && pts.len() == 1 {
+            let axis = rail_direction(sub(pts[0],a),line)?
+            rail_start(mut rail,a,axis)?
+            rail_step(mut rail,pts[0],axis)?
+        } else if kind == "arc" && pts.len() == 2 {
+            rail_arc(mut rail,a,pts[0],pts[1])?
+        } else if kind == "spline" && pts.len() == 3 {
+            rail_spline(mut rail,a,pts[0],pts[1],pts[2])?
+        } else {
+            fail problem(line,"expected line (end), arc (through) (end) or spline (control1) (control2) (end)")
+        }
+        a = pts[pts.len()-1]
+    }
+    // Sweeps cap both ends; a closed rail would put two caps on the seam.
+    if length(sub(a,rail.frames[0].center)) <= RAIL_EPS {
+        fail problem(line,"closed paths are not supported; use distinct start and end points")
+    }
+    let total = rail.frames[rail.frames.len()-1].t
+    for frame in mut rail.frames { frame.t = frame.t/total }
+    rail
+}

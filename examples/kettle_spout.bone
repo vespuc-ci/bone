@@ -1,0 +1,9 @@
+model KettleSpout
+paint nickel = 0.6,0.58,0.53,0.9,0.24
+param reach = 120mm
+range reach = 100mm,165mm
+param gauge = 1.2mm
+section inlet = circle 18mm
+section lip = circle 8mm
+path pour = (0mm,0mm,0mm), line (18mm,0mm,0mm), spline (55mm,0mm,0mm) (reach-45mm,84mm,0mm) (reach,84mm,0mm)
+part spout nickel = sweep inlet, pour, lip, wall gauge

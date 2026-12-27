@@ -12,6 +12,7 @@ priv struct Document {
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
+    sections: Map<str,CrossSection> = Map.new(), paths: Map<str,Rail> = Map.new(),
     faces: Map<str,Basis>, rows: Map<str,ControlRow> = Map.new(),
     endpoints: Map<str,Basis> = Map.new(),
     current_param: str, current_component: str = "",
@@ -142,7 +143,7 @@ priv struct Shape {
     regions: Vec<str> = [], owners: Vec<u64> = [], open_sheet: bool = false
 }
 
-// Only loft and sweep admit tuples. Keep commas in (rx,rz) or (x,y,z)
+// Keep commas in (rx,rz) or (x,y,z)
 // together without interpreting any of the enclosed length expressions.
 priv fn section_args(args: str, line: u64) -> Vec<str> fails { Invalid } {
     let fields: Vec<str> = []
@@ -183,6 +184,13 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     let (kind,args) = command(text)
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
     let origin = xyz(0.0,0.0,0.0)
+    if kind == "extrude" || kind == "sweep" || kind == "loft" || kind == "revolve" {
+        let name = fields[0].split(":")[0].trim()
+        if doc.sections.get_view(name) is .Some(s) {
+            if s.line < line { return section_solid(kind,fields,s,doc,vars,mat,line)? }
+        }
+        if kind == "extrude" { fail problem(line,"declare section '$name' before extrusion") }
+    }
     if kind == "skin" || kind == "pleat" { return fabric(kind,args,doc,vars,mat,line)? }
     if kind == "machine" { return machined(args,vars,mat,line)? }
     if kind == "revolve" { return revolved(fields,vars,mat,line)? }
@@ -244,7 +252,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["box","cylinder","sphere","cone","loft","revolve","sweep","beam","radial","loop","machine","shell","plate","form","skin","pleat"]
+    let shapes: Vec<str> = ["box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","shell","plate","form","skin","pleat"]
     shapes.contains(kind)
 }
 
@@ -755,6 +763,12 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     } else if op == "row" && h.len() == 2 {
         let control = control_row(body,doc,line)?
         doc.rows.insert(name.clone(),move control)
+    } else if op == "section" && h.len() == 2 {
+        let s = read_section(body,doc.vars,line)?
+        doc.sections.insert(name.clone(),move s)
+    } else if op == "path" && h.len() == 2 {
+        let rail = read_path(body,doc.vars,line)?
+        doc.paths.insert(name.clone(),move rail)
     } else if op == "contour" && h.len() == 2 {
         let ring = read_contour(body,doc.vars,line)?
         doc.contours.insert(name.clone(),move ring)
