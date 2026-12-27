@@ -5,6 +5,8 @@ Pick an example by what should happen after an edit. Pass the topics to `./out/c
 | Goal | Example | Topics for `rules` |
 | --- | --- | --- |
 | Raise a hinge and carry the shade with it | [Lamp](examples/lamp.bone) | `anchor at rotate` |
+| Resize a cabinet and add shelves together | [Cabinet](examples/cabinet.bone) | `control derive range linear` |
+| Change a shade without moving its mount | [Pendant](examples/pendant.bone) | `preset when seeded` |
 | Widen a grille without widening its slots | [Radio](examples/radio.bone) | `machine cut linear` |
 | Keep a part seated when the bracket rotates | [Bracket](examples/bracket.bone) | `face on` |
 | Move a wheel and fender as a unit | [Scooter](examples/scooter.bone) | `component member` |
@@ -20,6 +22,26 @@ Use `inspect` to find an editable `definition_id`. The lamp's rod is `style:A:ro
 `context` reports dependencies, not additional edit targets. In the armchair, the usable seat width depends on both arms and the allowance. A bound can change without the current value changing.
 
 For a component, use `select` to distinguish a group from one member. Moving the root moves its members too. Locking a member also blocks indirect moves.
+
+## Expose a small set of controls
+
+Declare `control width = 60cm` for a public input and `derive stock = 18mm` for a fixed dimension. A derived value can also use earlier names, as in `derive opening = width - 2*stock`. Unlike a literal `param`, even a literal `derive` is read-only. Filter `inspect` fields by `control: true` for the public inputs. A style override on a control must be a literal of the same kind.
+
+`preset wide = width:90cm, shelves:4` sets defaults for previously declared controls. `inspect` lists presets with their active IDs. Applying one writes ordinary literals into a new source, not a persistent link to the preset. Explicit ID/value pairs override its defaults. The combined limit is 16 distinct fields. If a control violates a range, `detail.correction` is present only when retrying that value with the other edits passes model validation. Nothing is applied automatically.
+
+Use `| when enabled` on a part with a scalar switch (0 or 1). The switch acts before repetition, so it cannot use `i`. A disabled part has no endpoints; guard dependent parts too. For repeatable variation, `seeded(seed)` maps a unitless integer from 0 through 1000000 to a scalar in [0, 1). Multiply by a dimension to set the size of the variation.
+
+The cabinet cannot fit six shelves at its original width. Change both controls in one edit. For the pendant, keep the table preset's depth and studs but override its diameter:
+
+```sh
+b=./out/csbone
+src=examples/cabinet.bone
+rev=$($b inspect "$src" C | jq -er .revision)
+$b edit "$src" C "$rev" control:shelves 6 control:width 1000mm out/wide.bone
+src=examples/pendant.bone
+rev=$($b inspect "$src" C | jq -er .revision)
+$b preset "$src" C "$rev" table control:diameter 380mm out/table.bone
+```
 
 ## Attach parts
 

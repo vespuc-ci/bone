@@ -1,0 +1,44 @@
+model FoundryPendant
+# Ceiling at Y = 0. Both spun shades fit the same suspended lampholder.
+control diameter = 360mm
+control depth = 124mm
+control studs = 1
+control seed = 17
+range diameter = 200mm, 480mm
+range depth = 100mm, 240mm
+range studs = 0, 1
+range seed = 0, 1000000
+preset counter = diameter:220mm, depth:210mm, studs:0
+preset table = diameter:440mm, depth:110mm, studs:1
+
+derive rim = diameter / 2
+derive flare = rim - 40mm
+derive shoulder = 40mm + flare * 0.23
+derive waist = 40mm + flare * 0.69
+# Small differences in hand-blown opal glass leave the fitter unchanged.
+derive globeRadius = 46mm + 4mm * seeded(seed)
+param blue = 0.105
+style A blue = 0.32
+paint enamel = 0.019, 0.072, blue, 0, 0.26
+paint brass = 0.76, 0.42, 0.13, 1, 0.31
+paint graphite = 0.031, 0.035, 0.038, 0.65, 0.38
+paint braid = 0.012, 0.014, 0.016, 0, 0.84
+paint opal = 0.96, 0.88, 0.69, 0, 0.28
+
+# Ceiling rose, mounting screws and strain relief.
+part gasket braid = cylinder 57mm, 2mm, 0.4mm | from end
+part canopy graphite = cylinder 60mm, 26mm, 3mm | from end | at gasket.start
+part screw brass = cylinder 4mm, 2mm, 0.7mm | from end | at canopy.start | offset 44mm, 0mm, 0mm | mirror x
+part boss brass = cylinder 15mm, 5mm, 1mm | from end | at canopy.start
+part grip graphite = loft 6mm:0mm, 8mm:4mm, 10mm:17mm, 10mm:20mm | from end | at boss.start
+part cable braid = cylinder 3mm, 560mm, 0mm | from end | at grip.start
+part ferrule brass = cylinder 8mm, 22mm, 1mm | from end | at cable.start
+part holder graphite = loft 22mm:0mm, 22mm:27mm, 21mm:30mm, 17mm:34mm, 10mm:36mm | from end | at ferrule.start
+part flange brass = cylinder 27mm, 6mm, 1mm | from end | at holder.start
+part stud brass = cylinder 3mm, 3mm, 1mm | when studs | repeat 6 | at flange.start | offset 34mm*cos(i*60deg), 0mm, 34mm*sin(i*60deg)
+
+# Turn the hollow shell mouth-down. The folded edge returns inside the lip.
+part shade enamel = revolve 40mm:0mm, shoulder:depth*0.08, waist:depth*0.45, rim-6mm:depth*0.84, rim-3mm:depth-6mm, rim:depth-4mm, rim:depth-1mm, rim-2mm:depth, rim-5mm:depth, rim-5mm:depth-6mm, rim-8mm:depth*0.84, waist-2mm:depth*0.45+1mm, shoulder-2mm:depth*0.08+2mm, 39mm:2mm | at flange.start | rotate 180deg, 0deg, 0deg
+part socket graphite = cylinder 19mm, 22mm, 1mm | from end | at shade.end
+part fitter brass = cylinder 23mm, 7mm, 1mm | from end | at socket.start
+part globe opal = loft 5mm:0mm, globeRadius*0.38:3.8mm, globeRadius*0.71:14.6mm, globeRadius*0.924:31mm, globeRadius:50mm, globeRadius*0.924:69mm, globeRadius*0.71:85.4mm, 20mm:96mm, 17mm:100mm, 17mm:108mm | from end | at fitter.start

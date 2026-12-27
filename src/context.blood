@@ -12,7 +12,7 @@ priv struct ContextReport {
 @derive(std.Json)
 priv struct ContextField {
     definition_id: str, kind: str, unit: str, value: f64, bounds: Option<Bounds>,
-    computed: bool, editable: bool, uses_base: bool, inputs: Vec<str>, downstream: Vec<str>,
+    computed: bool, editable: bool, control: bool, uses_base: bool, inputs: Vec<str>, downstream: Vec<str>,
     @std.Json(omit_empty) bound_inputs: Vec<str>,
     @std.Json(omit_empty) constrains: Vec<str>
 }
@@ -23,7 +23,7 @@ priv struct FieldRefs {
 }
 
 // Scan validated expressions only. Numeric suffixes and exponents are
-// not names; sin and cos are ordinary bindings unless followed by '('.
+// not names; function names are ordinary bindings unless followed by '('.
 priv fn field_refs(text: str, line: u64, prior: Map<str,u64>, owner: str) -> FieldRefs fails { Invalid } {
     let refs = FieldRefs {}
     let p = ExprCursor { text:text.clone(), line, pos:0 }
@@ -35,7 +35,7 @@ priv fn field_refs(text: str, line: u64, prior: Map<str,u64>, owner: str) -> Fie
         while expr_is_ident_char(expr_peek(p)) { p.pos += 1 }
         let name = p.text[start..p.pos].clone()
         expr_skip_ws(mut p)
-        if (name == "sin" || name == "cos") && expr_peek(p) == 40 { continue }
+        if expr_peek(p) == 40 { continue }
         // A style reading its own name sees the hidden base parameter, not
         // itself. Its base expression is not in the active field snapshot.
         if name == owner { refs.uses_base = true }
@@ -68,7 +68,7 @@ priv fn context_field(fields: Vec<Field>, refs: Vec<FieldRefs>, target: u64) -> 
     let f = fields[target]
     ContextField {
         definition_id:f.definition_id.clone(), kind:f.kind.clone(), unit:f.unit.clone(),
-        value:f.value, bounds:f.bounds, computed:f.computed, editable:f.editable,
+        value:f.value, bounds:f.bounds, computed:f.computed, editable:f.editable, control:f.control,
         uses_base:refs[target].uses_base, inputs:move inputs, downstream:move downstream,
         bound_inputs:move bound_inputs, constrains:move constrains
     }

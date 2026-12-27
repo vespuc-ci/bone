@@ -9,6 +9,7 @@ priv struct Diagnostic {
     @std.Json(omit_empty) definition_id: str = "",
     @std.Json(omit_empty) channel: str = "",
     @std.Json(omit_empty) input: str = "",
+    @std.Json(omit_empty) correction: str = "",
     @std.Json(omit_empty) actual: Option<f64> = .None,
     @std.Json(omit_empty) actual_kind: str = "",
     @std.Json(omit_empty) expected_kind: str = "",
@@ -29,7 +30,10 @@ priv struct AssemblyReport {
 }
 
 @derive(std.Json)
-priv struct Inspection { schema_version: u64, style: str, revision: str, fields: Vec<Field> }
+priv struct Inspection {
+    schema_version: u64, style: str, revision: str, fields: Vec<Field>,
+    @std.Json(omit_empty) presets: Vec<Preset>
+}
 
 priv fn revision(source: str) -> str {
     "blake3:${std.enc.hex_32(std.hash.blake3(source))}"
@@ -37,11 +41,13 @@ priv fn revision(source: str) -> str {
 
 @derive(std.Json)
 priv struct EditReport {
-    schema_version: u64, style: str, definition_id: str,
+    schema_version: u64, style: str,
+    @std.Json(omit_empty) definition_id: str = "",
+    @std.Json(omit_empty) definition_ids: Vec<str> = [],
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone check MODEL A|C [OPTIONS]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nOPTIONS: [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone check MODEL A|C [OPTIONS]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nOPTIONS: [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -62,6 +68,26 @@ priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { 
     std.sys.Fs.link_os(temp, std.path.OsPath.from_str(path))?
 }
 
+// A limit alone is not a repair: another range or a dependent shape can
+// reject it. Replay the complete request with one replacement, without I/O.
+priv fn correction(text: str, style: str, edits: Vec<Edit>, preset: Option<str>, d: Diagnostic) -> str {
+    let .Some(bounds) = d.bounds else { return "" }
+    let .Some(actual) = d.actual else { return "" }
+    if !d.definition_id.starts_with("control:") && !d.definition_id.starts_with("style:") { return "" }
+    let unit = if d.expected_kind == "length" { "mm" } else if d.expected_kind == "angle" { "deg" } else { "" }
+    let value = std.num.clamp(actual,bounds.min,bounds.max)
+    let retry: Vec<Edit> = []
+    for edit in edits {
+        if edit.definition_id != d.definition_id { retry.push(edit.clone()) }
+    }
+    if retry.len() >= MAX_TARGETS { return "" }
+    let replacement = "$value$unit"
+    retry.push(Edit { definition_id:d.definition_id.clone(),value:replacement.clone() })
+    let (candidate,_) = edit_fields(text,style,retry,preset) catch { Invalid { .. } => return "" }
+    let _ = document(candidate,style,false) catch { Invalid { .. } => return "" }
+    move replacement
+}
+
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Invalid, std.Malformed, std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("csbone $VERSION\n")?; return }
     if args.is_empty() || (args.len() == 1 && args[0] == "--help") { std.sys.Stdio.write_out(USAGE)?; return }
@@ -72,7 +98,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     }
     let write = args[0] == "export"
     let inspect = args[0] == "inspect"
-    let edit = args[0] == "edit" || args[0] == "bind"
+    let edit = args[0] == "edit" || args[0] == "bind" || args[0] == "preset"
     let context = args[0] == "context"
     let valid = match args[0] {
         "select" => args.len() == 3 || args.len() == 4,
@@ -81,7 +107,9 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         "inspect" => args.len() == 3,
         "bindings" => args.len() == 3 || args.len() == 4,
         "export" => args.len() >= 4,
-        "edit" | "bind" => args.len() == 7,
+        "edit" => args.len() >= 7 && args.len() % 2 == 1 && args.len()-5 <= 2*MAX_TARGETS,
+        "preset" => args.len() >= 6 && args.len() % 2 == 0 && args.len()-6 <= 2*MAX_TARGETS,
+        "bind" => args.len() == 7,
         "context" => args.len() >= 4 && args.len()-3 <= MAX_TARGETS,
         _ => false,
     }
@@ -108,14 +136,36 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         if revision(text) != args[3] {
             fail Invalid { code:"E_REVISION", message:"source changed; inspect it again" }
         }
-        let request = Edit { definition_id:args[4].clone(), value:args[5].clone() }
-        let next = if args[0] == "bind" { bound_source(text,args[2],request)? } else { edited_source(text,args[2],request)? }
+        let edits: Vec<Edit> = []
+        let preset: Option<str> = if args[0] == "preset" { .Some(args[4].clone()) } else { .None }
+        let start: u64 = if preset.is_some() { 5 } else { 4 }
+        let output = args.len()-1
+        for i in 0..(output-start)/2 {
+            let slot = start+2*i
+            edits.push(Edit { definition_id:args[slot].clone(), value:args[slot+1].clone() })
+        }
+        let (next,ids) = if args[0] == "bind" {
+            let bound: Vec<str> = [args[4].clone()]
+            (bound_source(text,args[2],edits[0])?,move bound)
+        } else {
+            edit_fields(text,args[2],edits,preset)?
+        }
         if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" } }
         // Validate the entire candidate after releasing the original meshes.
-        let _ = document(next,args[2],false)?
-        save(args[6],next)?
+        let _ = document(next,args[2],false) catch {
+            Invalid { code,message,detail } => {
+                if code == "E_RANGE" && detail is .Some(original) {
+                    let d = original.clone()
+                    d.correction = correction(text,args[2],edits,preset,original)
+                    fail Invalid { code,message,detail:.Some(move d) }
+                }
+                fail Invalid { code,message,detail }
+            },
+        }
+        save(args[output],next)?
         let report = EditReport {
-            schema_version:1, style:args[2].clone(), definition_id:move request.definition_id,
+            schema_version:1, style:args[2].clone(), definition_id:if ids.len() == 1 { ids[0].clone() } else { "" },
+            definition_ids:if ids.len() == 1 { [] } else { move ids },
             source_revision:args[3].clone(), revision:revision(next), bytes_written:next.len()
         }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
@@ -141,7 +191,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         std.sys.Stdio.write_out("$report\n")?
         return
     }
-    let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields }
+    let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields, presets:move d.presets }
     std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
 }
 

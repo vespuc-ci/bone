@@ -10,8 +10,13 @@ priv struct RulesReport { schema_version: u64, rules: Vec<DslRule> }
 priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
     match topic {
         "model" => ([], "Start with model Name. One statement per line; define before use. Unique ASCII identifiers [A-Za-z_][A-Za-z_0-9]*; i reserved. Y up. Lengths need mm, cm or m; angles deg; scalars unitless. Include at least one part."),
-        "param" => ([], "param name = expression. Use names, numbers, (), + - * /, sin(angle), cos(angle). Add like kinds; scale by scalars; like kinds divide to a scalar."),
-        "style" => (["param"], "style A name = expression or style C name = expression. Immediately follow that param, once per style; keep its unit kind."),
+        "param" => ([], "param name = expression. Use names, numbers, (), + - * /, sin(angle), cos(angle), seeded(integer). Add like kinds; scale by scalars; like kinds divide to a scalar."),
+        "seeded" => (["param"], "seeded(seed) maps an integer scalar 0..1000000 to a repeatable scalar in [0,1). Use seeded(seed+i) for distinct samples within a repeat; keep the sum in range."),
+        "preset" => (["control"], "preset name = width:60cm, count:3. Use previously declared controls and matching literal kinds. Inspect lists settings for the active style. Apply with preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone. Explicit edits win; at most 16 distinct fields total. Ranges and geometry are checked on application."),
+        "control" => (["param"], "control name = literal. Public, editable; inspect returns control:true and the active definition_id. Use range for inclusive limits."),
+        "derive" => (["param"], "derive name = expression. Read-only even for literals. Reference only earlier values."),
+        "when" => (["part"], "| when expression. Scalar integer 0 skips the whole part including patterns and endpoints, 1 builds it. Once per part, before i exists. Guard dependent parts too."),
+        "style" => (["param"], "style A name = expression or style C name = expression. Immediately follow that param or control, once per style; keep its unit kind. Controls require literal overrides."),
         "range" => (["param"], "range name = min, max. Both inclusive bounds must match the value's kind. All ranges must hold."),
         "anchor" => ([], "anchor name = x, y, z. Three lengths; use name as a point or name.x, name.y, name.z as lengths."),
         "paint" => ([], "paint name [texture] = r,g,b[,metallic,roughness]. Linear 0..1; defaults 0,0.5. Texture: plain (default), weave, walnut, weave_dyed or walnut_dyed."),
