@@ -1,0 +1,106 @@
+namespace bone
+
+// Intersect the two translated supporting lines at each CCW corner.
+// Preserve vertex correspondence, even for collinear subdivisions.
+priv fn rim_offset(ring: Vec<Point>, amount: f64, line: u64) -> Vec<Point> fails { Invalid } {
+    if amount == 0.0 { return ring.clone() }
+    let n = ring.len()
+    let result: Vec<Point> = []
+    for i in 0..n {
+        let a = unit(sub(ring[i],ring[(i+n-1)%n]))
+        let b = unit(sub(ring[(i+1)%n],ring[i]))
+        let scale = 1.0+dot(a,b)
+        if cross(a,b).z < -1.0e-12 || scale <= 1.0e-12 {
+            fail problem(line,"edge treatment requires a convex section without sharp reversals")
+        }
+        let outward = xyz(a.y+b.y,-a.x-b.x,0.0)
+        result.push(add(ring[i],mul(outward,amount/scale)))
+    }
+    // An inset can pass through collapse and look simple again.
+    for i in 0..n {
+        let j = (i+1)%n
+        if dot(sub(result[j],result[i]),unit(sub(ring[j],ring[i]))) <= SECTION_EPS {
+            fail problem(line,"edge treatment collapses a section edge; reduce its size")
+        }
+    }
+    section_check_ring(result,true,line)?
+    result
+}
+
+// Profile coordinates run from the straight wall to the cap. The same
+// fraction interpolates every miter, so each strip stays planar per edge.
+@derive(Copy)
+priv struct RimRow { fraction: f64, y: f64, v: f64, radial: f64, vertical: f64 }
+
+priv fn rim_row(r: Rim, cap: f64, direction: f64, expansion: f64, step: u64, steps: u64) -> RimRow {
+    let t = step.to_f64()/steps.to_f64()
+    let angle = t*TAU/4.0
+    let rounded = r.kind == "fillet"
+    let cosine = if step == steps { 0.0 } else { std.f64.cos(angle) }
+    let sine = if step == steps { 1.0 } else { std.f64.sin(angle) }
+    let diagonal = std.f64.sqrt(0.5)
+    let radial = if rounded { cosine } else { diagonal }
+    let vertical = -direction*expansion*(if rounded { sine } else { diagonal })
+    let fraction = if rounded { 1.0-cosine } else { t }
+    let y = cap-direction*r.size*(if rounded { 1.0-sine } else { 1.0-t })
+    let v = cap-direction*r.size+direction*r.size*(if rounded { angle } else { t/diagonal })
+    RimRow { fraction,y,v,radial,vertical }
+}
+
+priv fn rim_pair(mut m: Mesh, ring: Vec<Point>, end: Vec<Point>, row: RimRow, i: u64, u: f64, sign: f64) {
+    let j = (i+1)%ring.len()
+    let edge = sub(ring[j],ring[i])
+    let du = xyz(edge.x,0.0,-edge.y)
+    let normal = mul(add(mul(unit(cross(du,UP)),row.radial),mul(UP,row.vertical)),sign)
+    for k in [i,j] {
+        let p = if row.fraction == 1.0 { end[k] } else { add(ring[k],mul(sub(end[k],ring[k]),row.fraction)) }
+        let along = if k == i { u } else { u+length(edge) }
+        geo_vertex(mut m,xyz(p.x,row.y,-p.y),normal,along,row.v,sign,du)
+    }
+}
+
+// U always follows the nominal perimeter. V follows the profile in mm,
+// including the arc length on a fillet. Only the perimeter wrap cuts UVs.
+priv fn rim_strip(mut m: Mesh, ring: Vec<Point>, end: Vec<Point>, a: RimRow, b: RimRow, sign: f64) {
+    let u = 0.0
+    for i in 0..ring.len() {
+        let base = m.points.len()
+        rim_pair(mut m,ring,end,a,i,u,sign)
+        rim_pair(mut m,ring,end,b,i,u,sign)
+        if sign > 0.0 {
+            triangle(mut m,base,base+1,base+2)
+            triangle(mut m,base+2,base+1,base+3)
+        } else {
+            triangle(mut m,base,base+2,base+1)
+            triangle(mut m,base+2,base+3,base+1)
+        }
+        u += length(sub(ring[(i+1)%ring.len()],ring[i]))
+    }
+}
+
+priv fn rim_transition(mut m: Mesh, ring: Vec<Point>, r: Rim, cap: f64, direction: f64, expansion: f64, sign: f64, line: u64) fails { Invalid } {
+    if r.size == 0.0 { return }
+    let end = rim_offset(ring,expansion*r.size,line)?
+    let steps: u64 = if r.kind == "fillet" { 6 } else { 1 }
+    let a = rim_row(r,cap,direction,expansion,0,steps)
+    for i in 1..=steps {
+        let b = rim_row(r,cap,direction,expansion,i,steps)
+        if direction > 0.0 { rim_strip(mut m,ring,end,a,b,sign) }
+        else { rim_strip(mut m,ring,end,b,a,sign) }
+        a = b
+    }
+}
+
+priv fn rim_wall(mut m: Mesh, ring: Vec<Point>, low: f64, high: f64, inside: bool, bottom: Rim, top: Rim, line: u64) fails { Invalid } {
+    let start = low+bottom.size
+    let stop = high-top.size
+    if stop-start <= SECTION_EPS { fail problem(line,"edge treatments leave no straight wall; reduce edge size or increase height") }
+    let sign = if inside { -1.0 } else { 1.0 }
+    let a = RimRow { fraction:0.0,y:start,v:start,radial:1.0,vertical:0.0 }
+    let b = RimRow { fraction:0.0,y:stop,v:stop,radial:1.0,vertical:0.0 }
+    rim_strip(mut m,ring,ring,a,b,sign)
+    // A raised join flares at its foot, unlike the underside of stock.
+    let foot = if low > 0.0 { 1.0 } else { -1.0 }
+    rim_transition(mut m,ring,bottom,low,-1.0,foot,sign,line)?
+    rim_transition(mut m,ring,top,high,1.0,-sign,sign,line)?
+}

@@ -1,0 +1,53 @@
+namespace bone
+
+priv struct Rim { kind: str = "", size: f64 = 0.0 }
+
+priv struct Detail { op: str, name: str, ring: Vec<Point>, depth: f64, rim: Rim = Rim {} }
+
+priv struct Panel { stock: Vec<Point>, height: f64, details: Vec<Detail> = [], top: Rim = Rim {}, bottom: Rim = Rim {} }
+
+// Every footprint removes material from the top cap, even a raised join.
+// Only through cuts reach the back. Reserve clearance for deep pockets
+// throughout the bottom transition, not just at the two visible faces.
+priv fn panel_shape(p: Panel, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let h = p.height
+    let front: Vec<Vec<Point>> = [rim_offset(p.stock,-p.top.size,line)?]
+    let back: Vec<Vec<Point>> = [rim_offset(p.stock,-p.bottom.size,line)?]
+    let clearance: Vec<Vec<Point>> = [back[0].clone()]
+    for d in p.details {
+        section_check_ring(d.ring,true,line)?
+        front.push(section_reverse(rim_offset(d.ring,d.rim.size,line)?))
+        if d.op == "through" { back.push(section_reverse(d.ring)) }
+        if d.op == "through" || (d.op == "pocket" && h-d.depth < p.bottom.size) {
+            clearance.push(section_reverse(d.ring))
+        }
+    }
+    validate_section(front,line) catch {
+        Invalid { .. } => fail problem(line,"panel features or edges overlap, nest or leave stock; increase spacing or reduce edge size"),
+    }
+    validate_section(clearance,line) catch {
+        Invalid { .. } => fail problem(line,"panel cuts need clearance at the bottom; move cuts inward or reduce the bottom edge"),
+    }
+
+    let m = Mesh { points:[],normals:[],indices:[],uv:[],tangents:[],material:mat }
+    rim_wall(mut m,p.stock,0.0,h,false,p.bottom,p.top,line)?
+    section_cap(mut m,CrossSection { rings:move front,line },level_frame(h,h),1.0,line)?
+    section_cap(mut m,CrossSection { rings:move back,line },level_frame(0.0,0.0),-1.0,line)?
+    for d in p.details {
+        let raised = d.op == "join"
+        let end = if raised { h+d.depth } else { h-d.depth }
+        if raised { rim_wall(mut m,d.ring,h,end,false,d.rim,Rim {},line)? }
+        else { rim_wall(mut m,d.ring,end,h,true,Rim {},d.rim,line)? }
+        if d.op != "through" {
+            let cap = CrossSection { rings:[d.ring.clone()],line }
+            section_cap(mut m,cap,level_frame(end,end),1.0,line)?
+        }
+    }
+    // Both section caps and developed strips measure UVs in mm. Match
+    // the other machined surfaces before any material-specific scaling.
+    for uv in mut m.uv {
+        uv.u /= UV_SCALE
+        uv.v /= UV_SCALE
+    }
+    Shape { mesh:move m,start:mul(UP,0.0),end:mul(UP,h) }
+}
