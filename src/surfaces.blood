@@ -2,7 +2,8 @@ namespace bone
 
 priv struct BakeOptions {
     cache: str = "", generator: str = "", pixels: u64 = 512,
-    profile: str = "standard", generate: bool
+    profile: str = "standard", generate: bool,
+    mesh: str = "full", limit: Option<u64> = .None, contact: str = ""
 }
 
 priv fn bake_options(args: Vec<str>, write: bool) -> BakeOptions needs { std.sys.Fs } fails { Invalid } {
@@ -13,7 +14,22 @@ priv fn bake_options(args: Vec<str>, write: bool) -> BakeOptions needs { std.sys
         let flag = args[i]
         if i+1 == args.len() || !seen.insert(flag.clone()) { fail Invalid { code:"E_USAGE", message:USAGE } }
         let value = args[i+1]
+        if args[0] == "quality" && flag != "--mesh" && flag != "--max-triangles" && flag != "--contact" {
+            fail Invalid { code:"E_USAGE", message:"quality checks geometry only; use check for materials" }
+        }
         match flag {
+            "--mesh" => {
+                if value != "full" && value != "compact" { fail Invalid { code:"E_MESH",message:"choose full or compact" } }
+                opts.mesh = value.clone()
+            },
+            "--max-triangles" => {
+                let cap = std.num.parse_u64(value) ?? fail Invalid { code:"E_BUDGET",message:"expected a nonnegative integer triangle limit" }
+                opts.limit = .Some(cap)
+            },
+            "--contact" => {
+                if args[0] != "quality" || value.is_empty() { fail Invalid { code:"E_CONTACT",message:"use quality --contact FIRST:SECOND" } }
+                opts.contact = value.clone()
+            },
             "--cache" => {
                 let err = Invalid { code:"E_CACHE", message:"choose an existing private cache directory" }
                 opts.cache = std.sys.Fs.resolve(value) ?? fail err.clone()
@@ -101,14 +117,22 @@ priv fn assemble(libraries: Libraries, args: Vec<str>, text: str, write: bool)
     let style = args[2]
     if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
     let opts = bake_options(args,write)?
+    let compact = opts.mesh == "compact"
+    if args[0] == "quality" {
+        let doc = mesh_document(libraries,text,style,false,compact)?
+        let report = mesh_quality(doc.parts,style,opts)?
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     let links = material_links(text)?
-    let base = geometry_key(text,style,links)
+    let base = geometry_key(text,if compact { "$style:compact" } else { style.clone() },links)
     let key = if libraries.digest.is_empty() { base.clone() } else { std.enc.hex_32(std.hash.blake3("$base:${libraries.digest}")) }
     let path = std.path.join(opts.cache,"mesh-$key.bin")
     let cache = write && !opts.cache.is_empty()
     let hit: Option<Buffer> = if cache { cached_geometry(path,key) } else { .None }
     let builds: u64 = if hit.is_some() { 0 } else { 1 }
-    let buf = hit ?? pack_geometry(document(libraries,text,style,false)?,write)
+    let buf = hit ?? pack_geometry(mesh_document(libraries,text,style,false,compact)?,write)
+    enforce_budget(opts,buf.geo.triangles)?
     let folder = std.path.parent(args[1]) ?? ""
     let root = if folder.is_empty() { "." } else { folder.clone() }
     let surfaces = resolve_surfaces(root,links,buf.geo,opts)?

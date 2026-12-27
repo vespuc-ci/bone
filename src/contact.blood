@@ -1,0 +1,487 @@
+namespace bone
+
+// Placed meshes contain f32 metre coordinates. Keep the public tolerance in
+// millimetres and use it for both broad-phase separation and surface contact.
+priv const CONTACT_TOLERANCE_MM: f64 = 0.01
+priv const CONTACT_EPS: f64 = CONTACT_TOLERANCE_MM*0.001
+priv const CONTACT_MAX_PARTS: u64 = 512
+priv const CONTACT_MAX_REPORTS: u64 = 64
+priv const CONTACT_MAX_PAIR_TESTS: u64 = 65536
+priv const CONTACT_MAX_TOTAL_TESTS: u64 = 1000000
+
+@derive(Copy)
+priv struct ContactBounds { lo: Point, hi: Point, valid: bool = false }
+
+@derive(Copy)
+priv struct ContactPartInfo { bounds: ContactBounds, closed: bool }
+
+priv struct ContactTriangle { a: Point, b: Point, c: Point, bounds: ContactBounds }
+
+@derive(Copy)
+priv struct ContactWork { global_left: u64, pair_left: u64, done: u64 }
+
+@derive(Copy)
+priv struct ContactRayHit { hit: bool = false, ambiguous: bool = false, t: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct ContactPairReport {
+    first: str, second: str, status: str, intent: str,
+    aabb_gap_mm: f64, triangle_tests: u64,
+    coverage: str, detail: str, repair: str
+}
+
+@derive(std.Json)
+priv struct ContactReport {
+    schema_version: u64, parts: u64, expected: str,
+    tolerance_mm: f64, method: str, candidate_pairs: u64,
+    pairs: Vec<ContactPairReport>, isolated: Vec<str>, unchecked_pairs: u64,
+    limits: Vec<str>
+}
+
+priv fn contact_invalid(message: str) -> Invalid {
+    Invalid { code:"E_CONTACT", message:message.clone() }
+}
+
+priv fn contact_bounds(mesh: Mesh) -> ContactBounds {
+    if mesh.points.is_empty() {
+        return ContactBounds { lo:Point { x:0.0,y:0.0,z:0.0 },hi:Point { x:0.0,y:0.0,z:0.0 } }
+    }
+    let lo = mesh.points[0]
+    let hi = mesh.points[0]
+    for p in mesh.points {
+        lo = Point { x:std.num.min(lo.x,p.x),y:std.num.min(lo.y,p.y),z:std.num.min(lo.z,p.z) }
+        hi = Point { x:std.num.max(hi.x,p.x),y:std.num.max(hi.y,p.y),z:std.num.max(hi.z,p.z) }
+    }
+    ContactBounds { lo,hi,valid:true }
+}
+
+priv fn contact_bounds_near(a: ContactBounds, b: ContactBounds) -> bool {
+    if !a.valid || !b.valid { return false }
+    if a.hi.x < b.lo.x-CONTACT_EPS || b.hi.x < a.lo.x-CONTACT_EPS { return false }
+    if a.hi.y < b.lo.y-CONTACT_EPS || b.hi.y < a.lo.y-CONTACT_EPS { return false }
+    if a.hi.z < b.lo.z-CONTACT_EPS || b.hi.z < a.lo.z-CONTACT_EPS { return false }
+    true
+}
+
+priv fn contact_gap_mm(a: ContactBounds, b: ContactBounds) -> f64 {
+    let x = std.num.max(0.0,std.num.max(a.lo.x-b.hi.x,b.lo.x-a.hi.x))
+    let y = std.num.max(0.0,std.num.max(a.lo.y-b.hi.y,b.lo.y-a.hi.y))
+    let z = std.num.max(0.0,std.num.max(a.lo.z-b.hi.z,b.lo.z-a.hi.z))
+    std.f64.sqrt(x*x+y*y+z*z)*1000.0
+}
+
+priv fn contact_positive_overlap(a: ContactBounds, b: ContactBounds) -> bool {
+    if std.num.min(a.hi.x,b.hi.x)-std.num.max(a.lo.x,b.lo.x) <= CONTACT_EPS { return false }
+    if std.num.min(a.hi.y,b.hi.y)-std.num.max(a.lo.y,b.lo.y) <= CONTACT_EPS { return false }
+    std.num.min(a.hi.z,b.hi.z)-std.num.max(a.lo.z,b.lo.z) > CONTACT_EPS
+}
+
+priv fn contact_triangle_bounds(a: Point, b: Point, c: Point) -> ContactBounds {
+    ContactBounds {
+        lo:Point { x:std.num.min(a.x,std.num.min(b.x,c.x)),y:std.num.min(a.y,std.num.min(b.y,c.y)),z:std.num.min(a.z,std.num.min(b.z,c.z)) },
+        hi:Point { x:std.num.max(a.x,std.num.max(b.x,c.x)),y:std.num.max(a.y,std.num.max(b.y,c.y)),z:std.num.max(a.z,std.num.max(b.z,c.z)) },
+        valid:true
+    }
+}
+
+priv fn contact_triangle(mesh: Mesh, at: u64) -> ContactTriangle {
+    let a = mesh.points[mesh.indices[3*at].to_u64()]
+    let b = mesh.points[mesh.indices[3*at+1].to_u64()]
+    let c = mesh.points[mesh.indices[3*at+2].to_u64()]
+    ContactTriangle { a,b,c,bounds:contact_triangle_bounds(a,b,c) }
+}
+
+priv fn contact_closed(q: PartQuality) -> bool {
+    q.triangles >= 4 && q.boundary_edges == 0 && q.non_manifold_edges == 0 &&
+        q.winding_mismatches == 0 && q.duplicate_triangles == 0 &&
+        q.welded_degenerate_triangles == 0 && q.topology_unchecked_triangles == 0
+}
+
+priv fn contact_axis_overlap(a: ContactTriangle, b: ContactTriangle, axis: Point) -> Option<f64> {
+    let scale = length(axis)
+    if !std.f64.is_finite(scale) || scale < 1.0e-24 { return .None }
+    let n = mul(axis,1.0/scale)
+    let a0 = dot(a.a,n)
+    let a1 = dot(a.b,n)
+    let a2 = dot(a.c,n)
+    let b0 = dot(b.a,n)
+    let b1 = dot(b.b,n)
+    let b2 = dot(b.c,n)
+    let lo = std.num.max(std.num.min(a0,std.num.min(a1,a2)),std.num.min(b0,std.num.min(b1,b2)))
+    let hi = std.num.min(std.num.max(a0,std.num.max(a1,a2)),std.num.max(b0,std.num.max(b1,b2)))
+    .Some(hi-lo)
+}
+
+// 0 is separated, 1 is touching within tolerance, 2 is penetration. The
+// coplanar case uses in-plane edge normals; opposite coplanar faces are
+// contacts, while same-facing area overlap is coincident exterior geometry.
+priv fn contact_triangle_relation(a: ContactTriangle, b: ContactTriangle) -> u64 {
+    let ea = [sub(a.b,a.a),sub(a.c,a.b),sub(a.a,a.c)]
+    let eb = [sub(b.b,b.a),sub(b.c,b.b),sub(b.a,b.c)]
+    let na = cross(ea[0],ea[1])
+    let nb = cross(eb[0],eb[1])
+    let la = length(na)
+    let lb = length(nb)
+    if la < 1.0e-24 || lb < 1.0e-24 || !std.f64.is_finite(la) || !std.f64.is_finite(lb) { return 0 }
+    for axis in [na,nb] {
+        if contact_axis_overlap(a,b,axis) is .Some(overlap) && overlap < -CONTACT_EPS { return 0 }
+    }
+    let strict = true
+    for x in ea {
+        for y in eb {
+            if contact_axis_overlap(a,b,cross(x,y)) is .Some(overlap) {
+                if overlap < -CONTACT_EPS { return 0 }
+                if overlap < 0.0 { strict = false }
+            }
+        }
+    }
+    let da0 = dot(nb,sub(a.a,b.a))/lb
+    let da1 = dot(nb,sub(a.b,b.a))/lb
+    let da2 = dot(nb,sub(a.c,b.a))/lb
+    let db0 = dot(na,sub(b.a,a.a))/la
+    let db1 = dot(na,sub(b.b,a.a))/la
+    let db2 = dot(na,sub(b.c,a.a))/la
+    let coplanar = length(cross(na,nb))/(la*lb) < 1.0e-8 &&
+        std.num.max(std.num.max(std.f64.abs(da0),std.f64.abs(da1)),std.f64.abs(da2)) <= CONTACT_EPS &&
+        std.num.max(std.num.max(std.f64.abs(db0),std.f64.abs(db1)),std.f64.abs(db2)) <= CONTACT_EPS
+    if coplanar {
+        let area = true
+        for e in ea {
+            let .Some(overlap) = contact_axis_overlap(a,b,cross(na,e)) else { continue }
+            if overlap < -CONTACT_EPS { return 0 }
+            if overlap <= CONTACT_EPS { area = false }
+        }
+        for e in eb {
+            let .Some(overlap) = contact_axis_overlap(a,b,cross(nb,e)) else { continue }
+            if overlap < -CONTACT_EPS { return 0 }
+            if overlap <= CONTACT_EPS { area = false }
+        }
+        if area && dot(na,nb) > 0.0 { return 2 }
+        return 1
+    }
+    let a_crosses = std.num.max(da0,std.num.max(da1,da2)) > CONTACT_EPS && std.num.min(da0,std.num.min(da1,da2)) < -CONTACT_EPS
+    let b_crosses = std.num.max(db0,std.num.max(db1,db2)) > CONTACT_EPS && std.num.min(db0,std.num.min(db1,db2)) < -CONTACT_EPS
+    // Straddling the infinite planes is insufficient when the finite
+    // triangles only approach one another within the contact tolerance.
+    if strict && a_crosses && b_crosses { return 2 }
+    1
+}
+
+priv fn contact_take(mut work: ContactWork) -> bool {
+    if work.global_left == 0 || work.pair_left == 0 { return false }
+    work.global_left -= 1
+    work.pair_left -= 1
+    work.done += 1
+    true
+}
+
+priv fn contact_ray(a: Point, b: Point, c: Point, p: Point, dir: Point) -> ContactRayHit {
+    let e1 = sub(b,a)
+    let e2 = sub(c,a)
+    let h = cross(dir,e2)
+    let det = dot(e1,h)
+    if std.f64.abs(det) < 1.0e-24 || !std.f64.is_finite(det) { return ContactRayHit {} }
+    let inv = 1.0/det
+    let s = sub(p,a)
+    let u = inv*dot(s,h)
+    if u < -1.0e-8 || u > 1.0+1.0e-8 { return ContactRayHit {} }
+    let q = cross(s,e1)
+    let v = inv*dot(dir,q)
+    if v < -1.0e-8 || u+v > 1.0+1.0e-8 { return ContactRayHit {} }
+    let t = inv*dot(e2,q)
+    if !std.f64.is_finite(t) || t <= CONTACT_EPS { return ContactRayHit {} }
+    let edge = std.num.min(std.f64.abs(u),std.num.min(std.f64.abs(v),std.f64.abs(1.0-u-v)))
+    ContactRayHit { hit:true,ambiguous:edge <= 1.0e-8,t }
+}
+
+priv fn contact_point_inside(mesh: Mesh, p: Point, mut work: ContactWork) -> Option<bool> {
+    let directions = [
+        Point { x:1.0,y:0.327,z:0.731 },
+        Point { x:0.619,y:1.0,z:0.413 },
+        Point { x:0.283,y:0.853,z:1.0 }
+    ]
+    for raw in directions {
+        let dir = unit(raw)
+        let hits: u64 = 0
+        let ambiguous = for i in 0..(mesh.indices.len()/3) {
+            if !contact_take(mut work) { return .None }
+            let tri = contact_triangle(mesh,i)
+            let ray = contact_ray(tri.a,tri.b,tri.c,p,dir)
+            if ray.ambiguous { break true }
+            if ray.hit { hits += 1 }
+        } else { false }
+        if !ambiguous { return .Some(hits%2 == 1) }
+    }
+    .None
+}
+
+// 0 proves every source vertex outside, 1 proves penetration, 2 is unknown.
+priv fn contact_any_inside(source: Mesh, target: Mesh, mut work: ContactWork) -> u64 {
+    for p in source.points {
+        let inside = contact_point_inside(target,p,mut work)
+        if inside is .Some(value) && value { return 1 }
+        if inside.is_none() { return 2 }
+    }
+    0
+}
+
+priv fn contact_repair(status: str, expected: bool, first: str, second: str, gap_mm: f64) -> str {
+    if status == "contact" {
+        if expected { return "intended contact confirmed; no repair required" }
+        return "incidental contact; if unintended, separate $first and $second by more than $CONTACT_TOLERANCE_MM mm"
+    }
+    if status == "overlap" {
+        if expected { return "expected touching but found penetration; adjust placement or dimensions to make the intended faces flush" }
+        return "separate or trim the overlapping parts; verify the named placement and dimensions"
+    }
+    if status == "separated" {
+        if expected { return "adjust placement to close the gap between $first and $second (bounds give a lower bound of $gap_mm mm), then check again" }
+        return "no repair required; no surface contact or penetration was measured"
+    }
+    if expected { return "inspect $first and $second manually; no contact verdict was proven and AABB overlap alone is not a collision" }
+    return "inspect manually if this pair should touch; use --contact FIRST:SECOND to prioritize it"
+}
+
+priv fn contact_pair(parts: Vec<Part>, infos: Vec<ContactPartInfo>, first: u64, second: u64, expected: bool, mut work: ContactWork) -> ContactPairReport {
+    let a = infos[first].bounds
+    let b = infos[second].bounds
+    let intent = if expected { "expected" } else { "incidental" }
+    work.done = 0
+    work.pair_left = CONTACT_MAX_PAIR_TESTS
+    if !a.valid || !b.valid {
+        let status = "unchecked"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,0.0)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:0.0,triangle_tests:work.done,coverage:"none",
+            detail:"an empty part has no bounds for a contact verdict",repair
+        }
+    }
+    let gap = contact_gap_mm(a,b)
+    if !contact_bounds_near(a,b) {
+        let status = "separated"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:0,coverage:"aabb",
+            detail:"AABB separation proves that the parts are isolated from each other",repair
+        }
+    }
+    if work.global_left == 0 {
+        let status = "unchecked"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:0,coverage:"none",
+            detail:"the global narrow-phase budget is exhausted",repair
+        }
+    }
+    let contact_seen = false
+    let overlap_seen = false
+    let complete = true
+    let triangles_a = parts[first].mesh.indices.len()/3
+    let triangles_b = parts[second].mesh.indices.len()/3
+    // At a flush joint one witness suffices: the part bounds already rule
+    // out deeper penetration. Cull whole rows before spending pair tests.
+    let flush = !contact_positive_overlap(a,b) && infos[first].closed && infos[second].closed
+    let rim: Vec<u64> = []
+    if flush {
+        for j in 0..triangles_b {
+            if !contact_take(mut work) { complete = false; break }
+            if contact_bounds_near(contact_triangle(parts[second].mesh,j).bounds,a) { rim.push(j) }
+        }
+    }
+    let columns = if flush { rim.len() } else { triangles_b }
+    for i in 0..triangles_a {
+        if overlap_seen || !complete || columns == 0 || (flush && contact_seen) { break }
+        let ta = contact_triangle(parts[first].mesh,i)
+        if !contact_bounds_near(ta.bounds,b) {
+            if !contact_take(mut work) { complete = false; break }
+            continue
+        }
+        for column in 0..columns {
+            if !contact_take(mut work) { complete = false; break }
+            let j = if flush { rim[column] } else { column }
+            let tb = contact_triangle(parts[second].mesh,j)
+            if !contact_bounds_near(ta.bounds,tb.bounds) { continue }
+            let relation = contact_triangle_relation(ta,tb)
+            if relation == 2 && !flush { overlap_seen = true; break }
+            if relation != 0 {
+                contact_seen = true
+                if flush { break }
+            }
+        }
+    }
+    if overlap_seen {
+        let status = "overlap"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"conclusive",
+            detail:"triangles cross or share a same-facing patch; this is not a volume measurement",repair
+        }
+    }
+    if !complete {
+        let status = "unchecked"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        let observation = if contact_seen { "; contact was observed but penetration was not excluded" } else { "" }
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"partial",
+            detail:"the per-pair or global narrow-phase budget was exhausted$observation",repair
+        }
+    }
+    if contact_seen && contact_positive_overlap(a,b) {
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status:"unchecked",intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"partial",
+            detail:"surfaces touch but containment cannot be excluded at a shared boundary",
+            repair:"inspect the touching surfaces in section before assuming a flush fit"
+        }
+    }
+    if contact_seen {
+        let status = "contact"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"complete",
+            detail:"triangles touch within $CONTACT_TOLERANCE_MM mm; bounds exclude deeper penetration",repair
+        }
+    }
+    if !contact_positive_overlap(a,b) {
+        let status = "separated"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"complete",
+            detail:"complete triangle narrow phase found neither contact nor positive volume overlap",repair
+        }
+    }
+    let a_in_b = if infos[second].closed { contact_any_inside(parts[first].mesh,parts[second].mesh,mut work) } else { 2 }
+    if a_in_b == 1 {
+        let status = "overlap"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"conclusive",
+            detail:"closed-mesh ray containment measured penetration without requiring a surface crossing",repair
+        }
+    }
+    let b_in_a = if infos[first].closed { contact_any_inside(parts[second].mesh,parts[first].mesh,mut work) } else { 2 }
+    if b_in_a == 1 {
+        let status = "overlap"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"conclusive",
+            detail:"closed-mesh ray containment measured penetration without requiring a surface crossing",repair
+        }
+    }
+    if a_in_b == 0 && b_in_a == 0 {
+        let status = "separated"
+        let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+        return ContactPairReport {
+            first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+            aabb_gap_mm:gap,triangle_tests:work.done,coverage:"complete",
+            detail:"complete triangle and closed-mesh containment checks found no contact or penetration",repair
+        }
+    }
+    let status = "unchecked"
+    let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+    ContactPairReport {
+        first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
+        aabb_gap_mm:gap,triangle_tests:work.done,coverage:"partial",
+        detail:"AABB overlap remains after no measured surface contact; open meshes or the test budget leave containment unknown",repair
+    }
+}
+
+priv fn contact_report(parts: Vec<Part>, quality: Vec<PartQuality>, expected: str) -> ContactReport fails { Invalid } {
+    if parts.len() > CONTACT_MAX_PARTS {
+        fail contact_invalid("contact checking accepts at most $CONTACT_MAX_PARTS parts")
+    }
+    let has_expected = !expected.is_empty()
+    let expected_first = parts.len()
+    let expected_second = parts.len()
+    if has_expected {
+        let names = expected.split(":")
+        if names.len() != 2 || names[0].is_empty() || names[1].is_empty() {
+            fail contact_invalid("use FIRST:SECOND with two different exact part names")
+        }
+        if names[0] == names[1] { fail contact_invalid("contact requires two different parts, not a self pair") }
+        for i in 0..parts.len() {
+            if parts[i].name == names[0] {
+                if expected_first != parts.len() { fail contact_invalid("contact part name '${names[0]}' is ambiguous") }
+                expected_first = i
+            }
+            if parts[i].name == names[1] {
+                if expected_second != parts.len() { fail contact_invalid("contact part name '${names[1]}' is ambiguous") }
+                expected_second = i
+            }
+        }
+        if expected_first == parts.len() { fail contact_invalid("unknown contact part '${names[0]}'; use an exact exported part name") }
+        if expected_second == parts.len() { fail contact_invalid("unknown contact part '${names[1]}'; use an exact exported part name") }
+    }
+    let infos: Vec<ContactPartInfo> = []
+    let isolated_flags: Vec<bool> = []
+    let empty_parts: u64 = 0
+    for part in parts {
+        let bounds = contact_bounds(part.mesh)
+        if !bounds.valid { empty_parts += 1 }
+        let closed = contact_closed(quality[infos.len()])
+        infos.push(ContactPartInfo { bounds,closed })
+        isolated_flags.push(bounds.valid && parts.len() > 1)
+    }
+    let candidates: u64 = 0
+    for i in 0..parts.len() {
+        for j in (i+1)..parts.len() {
+            if !infos[i].bounds.valid || !infos[j].bounds.valid { continue }
+            if contact_bounds_near(infos[i].bounds,infos[j].bounds) {
+                candidates += 1
+                isolated_flags[i] = false
+                isolated_flags[j] = false
+            }
+        }
+    }
+    let work = ContactWork { global_left:CONTACT_MAX_TOTAL_TESTS,pair_left:0,done:0 }
+    let reports: Vec<ContactPairReport> = []
+    let unchecked: u64 = 0
+    let expected_near = has_expected && contact_bounds_near(infos[expected_first].bounds,infos[expected_second].bounds)
+    if has_expected {
+        let report = contact_pair(parts,infos,expected_first,expected_second,true,mut work)
+        if report.status == "unchecked" { unchecked += 1 }
+        reports.push(report)
+    }
+    let automatic_seen: u64 = 0
+    for i in 0..parts.len() {
+        if reports.len() >= CONTACT_MAX_REPORTS || work.global_left == 0 { break }
+        for j in (i+1)..parts.len() {
+            if reports.len() >= CONTACT_MAX_REPORTS || work.global_left == 0 { break }
+            if has_expected && ((i == expected_first && j == expected_second) || (i == expected_second && j == expected_first)) { continue }
+            if !contact_bounds_near(infos[i].bounds,infos[j].bounds) { continue }
+            automatic_seen += 1
+            let report = contact_pair(parts,infos,i,j,false,mut work)
+            if report.status == "unchecked" { unchecked += 1 }
+            reports.push(report)
+        }
+    }
+    let automatic_total = candidates-(if expected_near { 1 } else { 0 })
+    let omitted = automatic_total-automatic_seen
+    unchecked += omitted
+    let isolated: Vec<str> = []
+    for i in 0..parts.len() {
+        if isolated_flags[i] { isolated.push(parts[i].name.clone()) }
+    }
+    let limits: Vec<str> = [
+        "0.01 mm tolerance per tested axis on f32 metre coordinates; AABB gaps are lower bounds, not surface distances",
+        "AABB overlap alone never proves contact or overlap; intentional open boundaries are not rejected",
+        "containment uses tolerance-welded closed meshes and ray parity; open or ambiguous cases remain unchecked",
+        "bounds: 512 parts, 64 reported pairs, 65536 tests per pair and 1000000 tests total; the requested pair runs first"
+    ]
+    if omitted > 0 { limits.push("$omitted AABB-candidate pairs were not examined; use --contact FIRST:SECOND to prioritize a pair") }
+    if empty_parts > 0 { limits.push("$empty_parts empty parts have no isolation or contact verdict") }
+    ContactReport {
+        schema_version:1,parts:parts.len(),expected:expected.clone(),
+        tolerance_mm:CONTACT_TOLERANCE_MM,method:"AABB separation plus capped triangle SAT and closed-mesh ray containment",
+        candidate_pairs:candidates,pairs:move reports,isolated:move isolated,unchecked_pairs:unchecked,limits:move limits
+    }
+}

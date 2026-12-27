@@ -47,7 +47,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nOPTIONS: [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone quality MODEL A|C [GEOMETRY] [--contact FIRST:SECOND]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nGEOMETRY: [--mesh full|compact] [--max-triangles N]\nOPTIONS: [GEOMETRY] [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -117,7 +117,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     let valid = match args[0] {
         "select" => args.len() == 3 || args.len() == 4,
         "model" => args.len() == 9,
-        "check" => args.len() >= 3,
+        "check" | "quality" => args.len() >= 3,
         "inspect" => args.len() == 3,
         "bindings" => args.len() == 3 || args.len() == 4,
         "export" => args.len() >= 4,
@@ -188,7 +188,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }
-    if write || args[0] == "check" {
+    if write || args[0] == "check" || args[0] == "quality" {
         assemble(libraries,args,text,write) catch {
             Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
             _ => ?,
