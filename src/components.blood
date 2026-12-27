@@ -1,0 +1,189 @@
+namespace bone
+
+priv struct Socket { name: str, at: str, rotation: str, line: u64 }
+
+priv fn define_socket(mut doc: Document, head: Vec<str>, body: str, span: SourceSpan) fails { Invalid } {
+    let line = span.line
+    let .Some(slot) = doc.recipes.index_of_opt(doc.current_component) else {
+        fail problem(line,"put socket directly after component")
+    }
+    if head.len() != 2 { fail problem(line,"socket name = x,y,z | rotate rx,ry,rz") }
+    let name = head[1]
+    identifier(name,line)?
+    if name == "start" || name == "end" { fail problem(line,"reserved socket '$name'") }
+    for s in doc.recipes.values_view()[slot].sockets {
+        if s.name == name { fail problem(line,"duplicate socket '$name'") }
+    }
+    for m in doc.recipes.values_view()[slot].members {
+        if m.name == name { fail problem(line,"socket conflicts with member '$name'") }
+    }
+    let clauses = body.split("|")
+    let at = clauses[0].trim()
+    if at.split(",").len() != 3 { fail problem(line,"socket requires three coordinates") }
+    let rotation = ""
+    if clauses.len() > 1 {
+        let (op,arg) = command(clauses[1])
+        if clauses.len() != 2 || op != "rotate" || arg.split(",").len() != 3 {
+            fail problem(line,"socket allows one rotate rx,ry,rz")
+        }
+        rotation = move arg
+    }
+    let recipes = doc.recipes.values_view_mut()
+    recipes[slot].sockets.push(Socket { name:name.clone(),at:move at,rotation:move rotation,line })
+}
+
+priv fn define_member(mut doc: Document, head: Vec<str>, body: str, span: SourceSpan) fails { Invalid } {
+    let line = span.line
+    let .Some(slot) = doc.recipes.index_of_opt(doc.current_component) else {
+        fail problem(line,"put member name paint = shape directly after component")
+    }
+    if head.len() != 3 { fail problem(line,"member name paint = shape") }
+    let name = head[1]
+    identifier(name,line)?
+    for s in doc.recipes.values_view()[slot].sockets {
+        if s.name == name { fail problem(line,"member conflicts with socket '$name'") }
+    }
+    let mat = paint_index(doc.paints,head[2],line)?
+    let clauses = body.split("|")
+    let (kind,_) = command(clauses[0])
+    if !builtin(kind) { identifier(kind,line)? }
+    let member = Member { name:name.clone(),mat,body:clauses[0].trim(),span }
+    for i in 1..clauses.len() {
+        let (op,arg) = command(clauses[i])
+        if arg.is_empty() { fail problem(line,"missing member placement value") }
+        if op == "at" && member.at.is_empty() { member.at = move arg }
+        else if op == "rotate" && member.rotation.is_empty() { member.rotation = move arg }
+        else { fail problem(line,"members allow one local at and rotate each") }
+    }
+    for m in doc.recipes.values_view()[slot].members {
+        if m.name == name { fail problem(line,"duplicate member '$name'") }
+    }
+    let recipes = doc.recipes.values_view_mut()
+    recipes[slot].members.push(move member)
+}
+
+// Actuals see the caller; a definition never inherits its caller's locals.
+priv fn arguments(recipe: Recipe, args: str, globals: Vec<Binding>, caller: Vec<Binding>, line: u64) -> Vec<Binding> fails { Invalid } {
+    let values: Vec<str> = if args.is_empty() { [] } else { section_args(args,line)? }
+    if recipe.args.len() != values.len() { fail problem(line,"wrong component argument count") }
+    let local = globals.slice(0,recipe.scope)
+    for i in 0..values.len() {
+        local.push(Binding { name:recipe.args[i].clone(), amount:expression(values[i],caller,line)? })
+    }
+    local
+}
+
+// Resolve against only this declaration's top-level instances. Member and
+// socket keys are also in frames, but neither can be an override target.
+priv fn validate_overrides(clauses: Vec<str>, component: bool, roots: Set<str>, line: u64) fails { Invalid } {
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op != "override" { continue }
+        if !component { fail problem(line,"override requires a component call") }
+        let (who,_) = command(arg)
+        if !roots.contains(who) { fail problem(line,"unknown override target '$who'") }
+    }
+}
+
+priv fn apply_overrides(mut local: Vec<Binding>, recipe: Recipe, id: str, clauses: Vec<str>, caller: Vec<Binding>, line: u64) fails { Invalid } {
+    let seen: Set<str> = Set.new()
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op != "override" { continue }
+        let (who,rest) = command(arg)
+        let (name,value) = command(rest)
+        if value.is_empty() { fail problem(line,"override instance argument expression") }
+        if who != id { continue }
+        if !seen.insert(name.clone()) { fail problem(line,"duplicate override '$who $name'") }
+        let slot = for i in recipe.scope..local.len() {
+            if local[i].name == name { break i }
+        } else { fail problem(line,"unknown override argument '$name'") }
+        let amount = expression(value,caller,line)?
+        if amount.kind != local[slot].amount.kind { fail problem(line,"override changes units of '$name'") }
+        local[slot].amount = amount
+    }
+}
+
+priv struct Site {
+    id: str, mat: u64, parent: str = "", source: Option<SourceSpan> = .None,
+    mount: Option<Mount> = .None
+}
+
+// Only the outer call applies the pattern. Mounted children inherit the
+// final edited (possibly reflected) start frame, but retain pick provenance.
+priv fn emit_shape(mut doc: Document, site: Site, move s: Shape, kind: str, clauses: Vec<str>, pattern: Pattern, pick: Instance) fails { Invalid } {
+    let nested = site.mount.is_some()
+    place_shape(mut doc,move s,site.id,site.mat,clauses,pattern,if nested { 0 } else { pick.index },
+        if nested { "" } else { pick.flip.clone() },pick.source.line,site.mount) catch {
+        Invalid { code,message,detail } => {
+            // Placement clauses belong to the part, even for library geometry.
+            let d = detail ?? Diagnostic { line:pick.source.line }
+            if d.definition_id.is_empty() { d.definition_id = "part:${pick.name}" }
+            fail Invalid { code,message,detail:.Some(move d) }
+        },
+    }
+    if kind != "frame" { record_pick(mut doc,site.id,pick,site.parent,site.source)? }
+}
+
+priv fn expand_recipe(mut doc: Document, site: Site, recipe: Recipe, local: Vec<Binding>, clauses: Vec<str>, pattern: Pattern, pick: Instance, stack: Vec<str>) fails { Invalid } {
+    emit_recipe(mut doc,site,recipe,local,clauses,pattern,pick,stack) catch {
+        Invalid { code,message,detail } => {
+            if recipe.file.is_empty() { fail Invalid { code,message,detail } }
+            let d = detail ?? Diagnostic { line:recipe.line }
+            if !d.definition_id.is_empty() { fail Invalid { code,message,detail:.Some(move d) } }
+            d.definition_id = "component:${stack[stack.len()-1]}"
+            fail Invalid { code,message:"${recipe.file}: $message",detail:.Some(move d) }
+        },
+    }
+}
+
+priv fn emit_recipe(mut doc: Document, site: Site, recipe: Recipe, local: Vec<Binding>, clauses: Vec<str>, pattern: Pattern, pick: Instance, stack: Vec<str>) fails { Invalid } {
+    let root = recipe_shape(recipe.body,doc,local,site.mat,recipe.line,recipe.import_line)?
+    let (kind,_) = command(recipe.body)
+    emit_shape(mut doc,site,move root,kind,clauses,pattern,pick)?
+    let zero = xyz(0.0,0.0,0.0)
+    for socket in recipe.sockets {
+        let at = triple(socket.at,local,1,socket.line)?
+        let rotation = if socket.rotation.is_empty() { zero } else { triple(socket.rotation,local,2,socket.line)? }
+        publish_socket(mut doc,site.id,socket.name,at,rotation,socket.line)?
+    }
+    for m in recipe.members {
+        let line = m.span.line
+        let id = "${site.id}.${m.name}"
+        if !doc.names.insert(id.clone()) { fail problem(line,"duplicate part '$id'") }
+        let mount = Mount {
+            key:"${site.id}.start",
+            at:if m.at.is_empty() { zero } else { triple(m.at,local,1,line)? },
+            rotation:if m.rotation.is_empty() { zero } else { triple(m.rotation,local,2,line)? }
+        }
+        let child = Site { id:move id,mat:m.mat,parent:site.id.clone(),mount:.Some(move mount),
+            source:if recipe.file.is_empty() { .Some(m.span) } else { .None } }
+        let (name,args) = command(m.body)
+        if doc.recipes.lookup(name) is .Some(next) {
+            if stack.contains(name) { fail problem(line,"component cycle: ${std.text.join(stack," -> ")} -> $name") }
+            if stack.len() >= 16 { fail problem(line,"component depth exceeds 16") }
+            let bindings = arguments(next,args,doc.vars,local,line)?
+            let path = stack.clone()
+            path.push(name.clone())
+            expand_recipe(mut doc,child,next,bindings,clauses,Pattern { step:zero },pick,path)?
+        } else {
+            let s = recipe_shape(m.body,doc,local,m.mat,line,recipe.import_line)?
+            emit_shape(mut doc,child,move s,name,clauses,Pattern { step:zero },pick)?
+        }
+    }
+}
+
+priv fn emit_instance(mut doc: Document, id: str, mat: u64, clauses: Vec<str>, pattern: Pattern, pick: Instance) fails { Invalid } {
+    let (kind,args) = command(clauses[0])
+    let line = pick.source.line
+    let site = Site { id:id.clone(),mat }
+    let .Some(recipe) = doc.recipes.lookup(kind) else {
+        let s = geometry(clauses[0],doc,doc.vars,mat,line)?
+        emit_shape(mut doc,site,move s,kind,clauses,pattern,pick)?
+        return
+    }
+    let local = arguments(recipe,args,doc.vars,doc.vars,line)?
+    apply_overrides(mut local,recipe,id,clauses,doc.vars,line)?
+    let stack: Vec<str> = [kind.clone()]
+    expand_recipe(mut doc,site,recipe,local,clauses,pattern,pick,stack)?
+}

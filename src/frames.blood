@@ -1,0 +1,32 @@
+namespace bone
+
+// A frame is rooted at the placed start, not necessarily the mesh origin.
+// Keep reflected columns: Euler angles alone cannot describe mirrored mounts.
+@derive(std.Json)
+priv struct Frame {
+    key: str, parent: str, kind: str, origin_mm: Vec<f64>,
+    x: Vec<f64>, y: Vec<f64>, z: Vec<f64>
+}
+
+priv fn record_frame(mut doc: Document, key: str, parent: str, origin: Point, b: Basis, kind: str, line: u64) fails { Invalid } {
+    if doc.frames.len() >= 2048 { fail problem(line,"frame limit exceeded (2048 including parts and sockets)") }
+    doc.frames.push(Frame { key:key.clone(),parent:parent.clone(),kind:kind.clone(),origin_mm:components(origin),
+        x:components(b.x),y:components(b.y),z:components(b.z) })
+}
+
+priv fn publish_socket(mut doc: Document, id: str, name: str, at: Point, rotation: Point, line: u64) fails { Invalid } {
+    let key = "${id}.$name"
+    if !doc.names.insert(key.clone()) { fail problem(line,"duplicate attachment '$key'") }
+    let root = "${id}.start"
+    let .Some(b) = doc.endpoints.lookup(root) else { fail problem(line,"missing socket parent '$id'") }
+    let origin = add(point_ref(root,doc.vars,line)?,transform(b,at))
+    let axes = Basis {
+        x:transform(b,rotate_xyz(RIGHT,rotation)),
+        y:transform(b,rotate_xyz(UP,rotation)),
+        z:transform(b,rotate_xyz(FRONT,rotation))
+    }
+    record_frame(mut doc,key,id,origin,axes,"socket",line)?
+    bind_point(mut doc.vars,key,origin)
+    doc.owners.insert(key.clone(),key.clone())
+    doc.endpoints.insert(move key,move axes)
+}

@@ -96,18 +96,19 @@ priv fn resolve_surfaces(root: str, links: Vec<MaterialLink>, geo: Geometry, opt
     surfaces
 }
 
-priv fn assemble(args: Vec<str>, text: str, write: bool)
+priv fn assemble(libraries: Libraries, args: Vec<str>, text: str, write: bool)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid, std.sys.IoError } {
     let style = args[2]
     if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
     let opts = bake_options(args,write)?
     let links = material_links(text)?
-    let key = geometry_key(text,style,links)
+    let base = geometry_key(text,style,links)
+    let key = if libraries.digest.is_empty() { base.clone() } else { std.enc.hex_32(std.hash.blake3("$base:${libraries.digest}")) }
     let path = std.path.join(opts.cache,"mesh-$key.bin")
     let cache = write && !opts.cache.is_empty()
     let hit: Option<Buffer> = if cache { cached_geometry(path,key) } else { .None }
     let builds: u64 = if hit.is_some() { 0 } else { 1 }
-    let buf = hit ?? pack_geometry(document(text,style,false)?,write)
+    let buf = hit ?? pack_geometry(document(libraries,text,style,false)?,write)
     let folder = std.path.parent(args[1]) ?? ""
     let root = if folder.is_empty() { "." } else { folder.clone() }
     let surfaces = resolve_surfaces(root,links,buf.geo,opts)?

@@ -10,7 +10,7 @@ priv struct Pick {
 }
 
 @derive(std.Json)
-priv struct Selection { schema_version: u64, style: str, revision: str, parts: Vec<Pick> }
+priv struct Selection { schema_version: u64, style: str, revision: str, parts: Vec<Pick>, frames: Vec<Frame> }
 
 priv struct Instance { name: str, source: SourceSpan, index: u64, indexed: bool, flip: str }
 
@@ -32,13 +32,13 @@ priv fn selected(doc: Document, target: str) -> Vec<u64> fails { Invalid } {
     ids
 }
 
-priv fn selection(text: str, style: str, target: Option<str>) -> str fails { Invalid } {
-    let doc = document(text,style,false)?
+priv fn selection(libraries: Libraries, text: str, style: str, target: Option<str>) -> str fails { Invalid } {
+    let doc = document(libraries,text,style,false)?
     let rows: Vec<Pick> = []
     if target is .Some(key) {
         for i in selected(doc,key)? { rows.push(doc.picks[i].clone()) }
     } else { rows = move doc.picks }
-    std.json.encode(Selection { schema_version:1,style:style.clone(),revision:revision(text),parts:move rows })
+    std.json.encode(Selection { schema_version:1,style:style.clone(),revision:project_revision(libraries,text),parts:move rows,frames:move doc.frames })
 }
 
 // A lock covers resolved geometry in the active style, not a declaration string.
@@ -78,16 +78,16 @@ priv fn guard_geometry(before: Document, after: Document, locks: str) fails { In
 
 priv struct ModelChange { op: str, target: str, value: str, locks: str }
 
-priv fn model_source(text: str, style: str, request: ModelChange) -> str fails { Invalid } {
+priv fn model_source(libraries: Libraries, text: str, style: str, request: ModelChange) -> str fails { Invalid } {
     let op = request.op
     let target = request.target
     let value = request.value
     if value.contains("\n") || value.contains("\r") || value.len() > 2048 || value.contains("=") {
         fail Invalid { code:"E_VALUE",message:"expected one expression or declaration body" }
     }
-    let before = document(text,style,false)?
+    let before = document(libraries,text,style,false)?
     let next = if op == "edit" {
-        edited_source(text,style,Edit { definition_id:target.clone(),value:value.clone() })?
+        edited_source(libraries,text,style,Edit { definition_id:target.clone(),value:value.clone() })?
     } else if op == "nudge" || op == "turn" || op == "snap" {
         if value.contains("|") { fail Invalid { code:"E_VALUE",message:"expected one transform" } }
         let ids = selected(before,target)?
@@ -97,7 +97,7 @@ priv fn model_source(text: str, style: str, request: ModelChange) -> str fails {
         "${text[0..end]} | $op $who $value${text[end..text.len()]}"
     } else { definition_change(text,request)? }
     if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_VALUE",message:"document too large" } }
-    let after = document(next,style,false)?
+    let after = document(libraries,next,style,false)?
     guard_geometry(before,after,request.locks)?
     return move next
 }
@@ -141,7 +141,7 @@ priv fn definition_change(text: str, request: ModelChange) -> str fails { Invali
             let copy = body.split("|")
             for j in 1..copy.len() {
                 let (action,arg) = command(copy[j])
-                if action != "nudge" && action != "turn" && action != "snap" { continue }
+                if action != "nudge" && action != "turn" && action != "snap" && action != "override" { continue }
                 let (who,amount) = command(arg)
                 if who == "*" { continue }
                 if !who.starts_with(name) { fail problem(0,"ambiguous copy target") }

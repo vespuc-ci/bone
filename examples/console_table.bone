@@ -1,0 +1,31 @@
+model ConsoleTable
+paint rubber = 0.021,0.018,0.015,0,0.8
+paint brass = 0.68,0.38,0.12,0.84,0.3
+paint enamel = 0.022,0.06,0.065,0.28,0.34
+paint timber walnut_dyed = 0.34,0.135,0.055,0,0.42
+import = supports.bone
+
+control width = 1120mm
+control height = 800mm
+control right_pad = 18mm
+range width = 800mm,1600mm
+range height = 700mm,950mm
+range right_pad = 15mm,24mm
+preset hallway = width:1360mm, height:860mm
+derive span = width-120mm
+derive rise_to_case = height-144mm
+derive case_width = width-40mm
+
+# A wider glide can be fitted under just the front right corner.
+part front enamel = support rise_to_case,18mm | at -span/2,0mm,140mm | linear 2,span,0mm,0mm | override front_1 pad right_pad
+part rear enamel = support rise_to_case,18mm | at -span/2,0mm,-140mm | linear 2,span,0mm,0mm
+part sill enamel = box case_width,16mm,360mm,3mm | follow front_0.top,span/2,0mm,-140mm
+part cheek timber = box 16mm,104mm,360mm,2mm | follow sill.end,case_width/2-8mm,0mm,0mm | mirror x
+part back timber = box case_width-32mm,104mm,16mm,1mm | follow sill.end,0mm,0mm,-172mm
+part divider enamel = box 8mm,104mm,344mm,1mm | follow sill.end,0mm,0mm,8mm
+part top timber = box width,24mm,400mm,6mm | follow divider.end,0mm,0mm,-8mm
+
+derive centers = case_width/2-12mm
+part drawer timber = box centers-12mm,98mm,18mm,3mm | follow sill.end,-centers/2,3mm,171mm | linear 2,centers,0mm,0mm
+part shank brass = cylinder 6mm,16mm,1mm | follow sill.end,-centers/2,52mm,180mm | linear 2,centers,0mm,0mm | rotate 90deg,0deg,0deg
+part pull brass = box 112mm,10mm,10mm,4mm | follow sill.end,-centers/2,47mm,201mm | linear 2,centers,0mm,0mm

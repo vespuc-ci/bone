@@ -2,12 +2,17 @@ namespace bone
 
 // Names resolve in document order. A part exports two transformed attachment
 // points, not a bounding box: the centres of its first and last sections.
-priv struct Recipe { args: Vec<str>, body: str, scope: u64, line: u64, members: Vec<Member> = [] }
+priv struct Recipe {
+    args: Vec<str>, body: str, scope: u64, line: u64, members: Vec<Member> = [],
+    sockets: Vec<Socket> = [], file: str, import_line: u64
+}
 priv struct Member { name: str, mat: u64, body: str, span: SourceSpan, at: str = "", rotation: str = "" }
 priv struct Mount { key: str, at: Point, rotation: Point }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Document {
+    frames: Vec<Frame> = [], owners: Map<str,str> = Map.new(),
+    library: str = "", import_line: u64 = 0, imported: Set<str> = Set.new(),
     picks: Vec<Pick> = [], links: Vec<MaterialLink> = [],
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
@@ -141,7 +146,7 @@ priv fn command(text: str) -> (str,str) {
 }
 
 priv struct Shape {
-    mesh: Mesh, start: Point, end: Point, grain_uv: bool = false,
+    mesh: Mesh, virtual: bool = false, start: Point, end: Point, grain_uv: bool = false,
     regions: Vec<str> = [], owners: Vec<u64> = [], open_sheet: bool = false
 }
 
@@ -187,6 +192,11 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     if kind == "panel" { return panel_shape(read_panel(args,doc,vars,line)?,mat,line)? }
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
     let origin = xyz(0.0,0.0,0.0)
+    if kind == "frame" {
+        if !args.is_empty() { fail problem(line,"frame takes no arguments; use placement clauses") }
+        let mesh = Mesh { points:[], normals:[], indices:[], uv:[], tangents:[], material:mat }
+        return Shape { mesh:move mesh,start:origin,end:origin,virtual:true }
+    }
     if kind == "extrude" || kind == "sweep" || kind == "loft" || kind == "revolve" {
         let name = fields[0].split(":")[0].trim()
         if doc.sections.get_view(name) is .Some(s) {
@@ -255,48 +265,8 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat"]
+    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat"]
     shapes.contains(kind)
-}
-
-// A contiguous member block belongs to the preceding root. Members are
-// built-ins, not nested recipes. Resolve the paint once at declaration time.
-priv fn define_member(mut doc: Document, head: Vec<str>, body: str, span: SourceSpan) fails { Invalid } {
-    let line = span.line
-    let .Some(slot) = doc.recipes.index_of_opt(doc.current_component) else {
-        fail problem(line,"put member name paint = shape directly after component")
-    }
-    if head.len() != 3 { fail problem(line,"member name paint = shape") }
-    let name = head[1]
-    identifier(name,line)?
-    let mat = paint_index(doc.paints,head[2],line)?
-    let clauses = body.split("|")
-    let (kind,_) = command(clauses[0])
-    if !builtin(kind) { fail problem(line,"member requires a built-in shape; components cannot nest") }
-    let member = Member { name:name.clone(),mat,body:clauses[0].trim(),span }
-    for i in 1..clauses.len() {
-        let (op,arg) = command(clauses[i])
-        if arg.is_empty() { fail problem(line,"missing member placement value") }
-        if op == "at" && member.at.is_empty() { member.at = move arg }
-        else if op == "rotate" && member.rotation.is_empty() { member.rotation = move arg }
-        else { fail problem(line,"members allow one local at and rotate each") }
-    }
-    for m in doc.recipes.values_view()[slot].members {
-        if m.name == name { fail problem(line,"duplicate member '$name'") }
-    }
-    let recipes = doc.recipes.values_view_mut()
-    recipes[slot].members.push(move member)
-}
-
-// Bind arguments before placing the root, never after its endpoints exist.
-priv fn arguments(recipe: Recipe, args: str, vars: Vec<Binding>, line: u64) -> Vec<Binding> fails { Invalid } {
-    let values: Vec<str> = if args.is_empty() { [] } else { args.split(",") }
-    if recipe.args.len() != values.len() { fail problem(line,"wrong component argument count") }
-    let local = vars.slice(0,recipe.scope)
-    for i in 0..values.len() {
-        local.push(Binding { name:recipe.args[i].clone(), amount:expression(values[i],vars,line)? })
-    }
-    local
 }
 
 priv struct Basis { x: Point, y: Point, z: Point }
@@ -351,12 +321,14 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     let target = offset
     let pivot = offset
     let parent = Basis { x:RIGHT,y:UP,z:FRONT }
+    let parent_id = ""
     let attached = false
     let seen: Set<str> = Set.new()
     let faces: Vec<str> = []
     if mount is .Some(m) {
         let .Some(frame) = doc.endpoints.get_view(m.key) else { fail problem(line,"missing member frame") }
         parent = frame.to_owned()
+        parent_id = doc.owners.lookup(m.key) ?? fail problem(line,"missing parent frame")
         target = add(point_ref(m.key,doc.vars,line)?,transform(parent,m.at))
         rotation = m.rotation
         attached = true
@@ -366,6 +338,8 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     let begin = if attached { clauses.len() } else { 1 }
     for j in begin..clauses.len() {
         let (op,arg) = command(clauses[j])
+        if op == "override" { continue }
+        if s.virtual && (op == "face" || (op == "from" && arg == "high")) { fail problem(line,"a frame has no surface or height") }
         if op == "face" { faces.push(arg.clone()); continue }
         if op == "nudge" || op == "turn" || op == "snap" { continue }
         if !seen.insert(op.clone()) { fail problem(line,"duplicate placement '$op'") }
@@ -378,8 +352,9 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
             if op == "follow" {
                 let comma = arg.find(",") ?? arg.len()
                 let key = arg[0..comma].trim()
-                let .Some(frame) = doc.endpoints.get_view(key) else { fail problem(line,"follow requires a previous part.start or part.end, got '$key'") }
+                let .Some(frame) = doc.endpoints.get_view(key) else { fail problem(line,"follow requires a previous endpoint or socket, got '$key'") }
                 parent = frame.to_owned()
+                parent_id = doc.owners.lookup(key) ?? fail problem(line,"missing frame owner")
                 target = point_ref(key,doc.vars,line)?
                 if comma < arg.len() {
                     let delta = triple(arg[comma+1..arg.len()],doc.vars,1,line)?
@@ -389,6 +364,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
                 target = point_ref(arg,doc.vars,line)?
                 if op == "on" {
                     let .Some(frame) = doc.faces.get_view(arg) else { fail problem(line,"on requires a named face, got '$arg'") }
+                    parent_id = doc.owners.lookup(arg) ?? fail problem(line,"missing face owner")
                     parent = frame.to_owned()
                 }
             }
@@ -464,11 +440,24 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         if alias == "start" || alias == "end" || !seen.insert("face:$alias") { fail problem(line,"reserved or duplicate face '$alias'") }
         let (centre,dir) = face_centre(s,tokens[1],tokens[2],line)?
         let key = "${name}.face.$alias"
+        if !doc.names.insert(key.clone()) { fail problem(line,"duplicate attachment '$key'") }
         let y = transform(b,dir)
         let x = transform(b,if dir.x == 0.0 { RIGHT } else { FRONT })
         bind_point(mut doc.vars,key,add(transform(b,centre),shift))
+        doc.owners.insert(key.clone(),name.clone())
         doc.faces.insert(move key,Basis { x,y,z:cross(x,y) })
     }
+    let start = add(transform(b,s.start),shift)
+    record_frame(mut doc,name,parent_id,start,b,if s.virtual { "frame" } else { "part" },line)?
+    bind_point(mut doc.vars,"${name}.start",start)
+    bind_point(mut doc.vars,"${name}.end",add(transform(b,s.end),shift))
+    for suffix in ["start","end"] {
+        let key = "${name}.$suffix"
+        doc.owners.insert(key.clone(),name.clone())
+        doc.endpoints.insert(move key,b.clone())
+    }
+    if s.virtual { return }
+    if doc.parts.len() >= 512 { fail problem(line,"part limit exceeded") }
     for p in mut s.mesh.points { p = add(transform(b,p),shift) }
     for n in mut s.mesh.normals { n = transform(b,n) }
     for t in mut s.mesh.tangents { t = transform(b,t) }
@@ -499,10 +488,6 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     doc.vertices += s.mesh.points.len()
     if doc.vertices > 1500000 { fail problem(line,"vertex limit exceeded") }
     finish_mesh(mut s.mesh,name)?
-    bind_point(mut doc.vars,"${name}.start",add(transform(b,s.start),shift))
-    bind_point(mut doc.vars,"${name}.end",add(transform(b,s.end),shift))
-    doc.endpoints.insert("${name}.start",b.clone())
-    doc.endpoints.insert("${name}.end",move b)
     let extra = if s.regions.is_empty() { "" } else {
         ",\"extras\":{\"boneRegions\":${std.json.encode(s.regions)},\"boneQuadOwners\":${std.json.encode(s.owners)}}"
     }
@@ -510,45 +495,23 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
 }
 
 // Geometry errors without their own span belong to the definition, not the call.
-priv fn recipe_shape(body: str, doc: Document, local: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
-    geometry(body,doc,local,mat,line) catch {
-        Invalid { code,message,detail } => fail Invalid { code,message,detail:.Some(detail ?? Diagnostic { line }) },
-    }
-}
-
-// The root also supplies the member frame. A reflected/edited instance has
-// already published its final basis, so never reapply its pattern or mirror.
-priv fn emit_instance(mut doc: Document, id: str, mat: u64, clauses: Vec<str>, pattern: Pattern, pick: Instance) fails { Invalid } {
-    let (kind,args) = command(clauses[0])
-    let line = pick.source.line
-    let .Some(recipe) = doc.recipes.lookup(kind) else {
-        let s = geometry(clauses[0],doc,doc.vars,mat,line)?
-        place_shape(mut doc,move s,id,mat,clauses,pattern,pick.index,pick.flip,line,.None)?
-        record_pick(mut doc,id,pick,"",.None)?
-        return
-    }
-    let local = arguments(recipe,args,doc.vars,line)?
-    let root = recipe_shape(recipe.body,doc,local,mat,recipe.line)?
-    place_shape(mut doc,move root,id,mat,clauses,pattern,pick.index,pick.flip,line,.None)?
-    record_pick(mut doc,id,pick,"",.None)?
-    let zero = xyz(0.0,0.0,0.0)
-    for m in recipe.members {
-        let child = "${id}.${m.name}"
-        if !doc.names.insert(child.clone()) { fail problem(line,"duplicate part '$child'") }
-        let s = recipe_shape(m.body,doc,local,m.mat,m.span.line)?
-        let mount = Mount {
-            key:"${id}.start",
-            at:if m.at.is_empty() { zero } else { triple(m.at,local,1,m.span.line)? },
-            rotation:if m.rotation.is_empty() { zero } else { triple(m.rotation,local,2,m.span.line)? }
-        }
-        place_shape(mut doc,move s,child,m.mat,clauses,Pattern { step:zero },0,"",line,.Some(move mount))?
-        record_pick(mut doc,child,pick,id,.Some(m.span))?
+priv fn recipe_shape(body: str, doc: Document, local: Vec<Binding>, mat: u64, line: u64, import_line: u64) -> Shape fails { Invalid } {
+    // Compare named geometry against the root import, not an unrelated line
+    // number in a library. Report errors at the actual definition, however.
+    let scope = if import_line == 0 { line } else { import_line }
+    geometry(body,doc,local,mat,scope) catch {
+        Invalid { code,message,detail } => {
+            let d = detail ?? Diagnostic { line }
+            d.line = line
+            fail Invalid { code,message:message.replace("line $scope:","line $line:"),detail:.Some(move d) }
+        },
     }
 }
 
 priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, span: SourceSpan) fails { Invalid } {
     let line = span.line
-    let first = doc.parts.len()
+    let first = doc.frames.len()
+    let roots: Set<str> = Set.new()
     let mat = paint_index(doc.paints,ink,line)?
     let clauses = body.split("|")
     // A guard applies to the whole declaration, before expanding any pattern.
@@ -577,19 +540,19 @@ priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, span: Sour
     }
     let count = pattern.count
     let (kind,_) = command(clauses[0])
-    let size: u64 = if doc.recipes.get_view(kind) is .Some(r) { 1+r.members.len() } else { 1 }
-    if doc.parts.len()+size*count*(if mirror.is_empty() { 1 } else { 2 }) > 512 { fail problem(line,"part limit exceeded") }
     for i in 0..count {
         let id = if indexed { "${name}_${i}" } else { "$name" }
         if indexed && !doc.names.insert(id.clone()) { fail problem(line,"duplicate name $id") }
         let index_slot = doc.vars.len()
         if indexed { doc.vars.push(Binding { name:"i",amount:Qty { kind:0,value:i.to_f64() } }) }
         let pick = Instance { name:name.clone(),source:span,index:i,indexed,flip:"" }
+        let _ = roots.insert(id.clone())
         emit_instance(mut doc,id,mat,clauses,pattern,pick)?
         if !mirror.is_empty() {
             let twin = "${id}_mirror"
             if !doc.names.insert(twin.clone()) { fail problem(line,"duplicate name $twin") }
             pick.flip = mirror.clone()
+            let _ = roots.insert(twin.clone())
             emit_instance(mut doc,twin,mat,clauses,pattern,pick)?
         }
         if indexed {
@@ -597,12 +560,13 @@ priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, span: Sour
             doc.vars[index_slot].name = ""
         }
     }
+    validate_overrides(clauses,doc.recipes.contains(kind),roots,line)?
     for j in 1..clauses.len() {
         let (op,arg) = command(clauses[j])
         if op != "nudge" && op != "turn" && op != "snap" { continue }
         let (who,_) = command(arg)
         if who == "*" { continue }
-        let found = for k in first..doc.parts.len() { if doc.parts[k].name == who { break true } } else { false }
+        let found = for k in first..doc.frames.len() { if doc.frames[k].kind != "socket" && doc.frames[k].key == who { break true } } else { false }
         if !found { fail problem(line,"unknown instance '$who'") }
     }
 }
@@ -675,13 +639,13 @@ priv fn define_preset(mut doc: Document, name: str, body: str, line: u64) fails 
 
 // Re-resolve the active definition from the same snapshot used for the edit.
 // Never accept a caller-supplied offset or replace by matching text globally.
-priv fn edited_source(source: str, style: str, edit: Edit) -> str fails { Invalid } {
-    let (next,_) = edit_fields(source,style,[edit.clone()],.None)?
+priv fn edited_source(libraries: Libraries, source: str, style: str, edit: Edit) -> str fails { Invalid } {
+    let (next,_) = edit_fields(libraries,source,style,[edit.clone()],.None)?
     move next
 }
 
-priv fn edit_fields(source: str, style: str, edits: Vec<Edit>, preset: Option<str>) -> (str,Vec<str>) fails { Invalid } {
-    let doc = document(source,style,true)?
+priv fn edit_fields(libraries: Libraries, source: str, style: str, edits: Vec<Edit>, preset: Option<str>) -> (str,Vec<str>) fails { Invalid } {
+    let doc = document(libraries,source,style,true)?
     let pending: Map<str,str> = Map.new()
     let ids: Vec<str> = []
     for edit in edits {
@@ -754,6 +718,10 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     let op = h[0]
     let name = h[1]
     let body = kv[1].trim()
+    if op == "socket" {
+        define_socket(mut doc,h,body,SourceSpan { line,start_byte:end-body.len(),end_byte:end })?
+        return
+    }
     if op == "member" {
         define_member(mut doc,h,body,SourceSpan { line,start_byte:end-body.len(),end_byte:end })?
         return
@@ -878,15 +846,51 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         }
         let (kind,_) = command(body)
         if builtin(name) { fail problem(line,"component shadows built-in shape '$name'") }
-        if !builtin(kind) || body.contains("|") { fail problem(line,"component root requires one built-in shape") }
+        if !builtin(kind) || body.contains("|") { fail problem(line,"component root requires a built-in shape or frame") }
         doc.current_component = name.clone()
-        doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line })
+        doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line,
+            file:doc.library.clone(),import_line:doc.import_line })
     } else if op == "part" && h.len() == 3 {
         make_parts(mut doc,name,h[2],body,SourceSpan { line,start_byte:end-body.len(),end_byte:end })?
     } else { fail problem(line,"invalid declaration '$op'") }
 }
 
-priv fn document(source: str, style: str, inspect: bool) -> Document fails { Invalid } {
+// Parse at the import site, but never splice library bytes into editable source.
+priv fn include_library(mut doc: Document, libraries: Libraries, row: str, line: u64) fails { Invalid } {
+    let path = import_path(doc.library,row,line)?
+    doc.current_component = ""
+    doc.current_param = ""
+    if !doc.imported.insert(path.clone()) { return }
+    let .Some(text) = libraries.files.get_view(path) else { fail problem(line,"missing library '$path'") }
+    let previous = doc.library.clone()
+    doc.library = path.clone()
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text,mut at)
+        n += 1
+        let raw = text[start..end].trim_end()
+        let item = raw.trim_start()
+        if item.is_empty() || item.starts_with("#") { continue }
+        let head = words(item.split("=")[0])
+        if item.len() > 2048 || head.is_empty() { fail problem(n,"$path: invalid library line") }
+        if head[0] == "import" {
+            include_library(mut doc,libraries,item,n)?
+        } else {
+            if head[0] != "component" && head[0] != "member" && head[0] != "socket" {
+                fail problem(n,"$path: libraries allow only import, component, member and socket")
+            }
+            declaration(mut doc,item,n,start+raw.len()) catch {
+                Invalid { code,message,detail } => fail Invalid { code,message:"$path: $message",detail },
+            }
+        }
+    }
+    doc.current_component = ""
+    doc.library = move previous
+}
+
+priv fn document(libraries: Libraries, source: str, style: str, inspect: bool) -> Document fails { Invalid } {
     if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
     let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"",inspect }
     let line: u64 = 0
@@ -911,6 +915,12 @@ priv fn document(source: str, style: str, inspect: bool) -> Document fails { Inv
         }
         if row.len() > 2048 { fail problem(line,"line too long") }
         if material_row(row) { continue }
+        if words(row.split("=")[0]).get_cloned(0) is .Some(op) && op == "import" {
+            doc.import_line = line
+            include_library(mut doc,libraries,row,line)?
+            doc.import_line = 0
+            continue
+        }
         declaration(mut doc,row,line,start+raw.len()) catch {
             Invalid { code,message,detail } => {
                 // Geometry failures have no line until they reach the declaration.

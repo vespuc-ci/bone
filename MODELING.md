@@ -53,6 +53,46 @@ $b preset "$src" C "$rev" table control:diameter 380mm out/table.bone
 
 For a closed `skin`, keep end sections visible from their centers so the cap triangles stay inside. Inspect the result after strong deformations: `check` cannot rule out every self-intersection.
 
+## Reuse an assembly
+
+Run `./out/csbone rules import override follow frame` for the related syntax. Save this fragment as `supports.bone`:
+
+```text
+component post height radius = cylinder radius,height
+component leg height radius = frame
+socket top = 0mm,height,0mm | rotate 0deg,0deg,15deg
+member stem steel = post height,radius
+```
+
+Next to it, save `stand.bone`:
+
+```text
+model Stand
+paint steel = 0.3,0.3,0.3
+import = supports.bone
+control rise = 40cm
+control wider = 24mm
+part legs steel = leg rise,18mm | linear 2,30cm,0mm,0mm | override legs_1 radius wider
+part pivot steel = frame | follow legs_1.top
+part head steel = box 80mm,20mm,40mm | follow pivot.start
+```
+
+Change `rise` to move both tops and the head. Change `wider` to resize only `legs_1.stem`. An `override` names a root from this call, not a member or socket. Set each argument once per root, with the original unit kind. Patterns, `mirror` and `when` belong on the `part` call. Arguments evaluate in the caller; the component sees its arguments and values in scope at declaration.
+
+A component starts with a built-in shape or a meshless `frame`. Put its members and sockets immediately below it. Their coordinates are lengths from the placed start in its local axes; optional `rotate` takes three angles. A member can call another component, with one local `at` and one `rotate` at most. A socket names an attachment, not a part. Here `follow` carries the socket tilt through the pivot to the head; `at legs_1.top` instead would place the pivot upright at the same point.
+
+Declare member paints before importing. Libraries share the model's namespace and contain only `#` comments, `import`, `component`, `member` and `socket`. Each `.bone` path is relative to the including file, without `..`. Bone loads paths once, depth first, at the import site. Imported paths and contents affect the revision and geometry cache. Edits write only the root file; keep identical libraries at the same relative paths beside the output.
+
+Limits: 32 imported files totaling 65536 bytes, separate from the 65536-byte root. No import cycles or recursive components. At most 16 component levels, 1–512 meshes and 2048 frames total, counting meshes, virtual frames and sockets.
+
+### Read assembly transforms (`select.frames`)
+
+`./out/csbone select stand.bone C` returns mesh picks in `parts` and the complete ordered `frames` array, even when a selection filters the picks. Virtual frames have coincident start and end. Neither virtual frames nor sockets consume a mesh index or pick.
+
+Use each frame's `key` and explicit `parent` (empty for world), not dots in a name or the pick's `one:` prefix. A `part`, `frame` or `socket` follows its parent in the array. Members and sockets belong to their immediate root. `follow` names the socket itself or the owner of the endpoint as parent; `on` uses the face's owning part. A top-level `at` supplies position only, never a parent.
+
+`origin_mm` is the world start or socket position in Y-up millimetres. The world basis `B` has columns `x`, `y`, `z`; preserve reflections. For parent `(p, P)` and child `(c, C)`, the parent-local translation is `transpose(P) * (c - p)` and the local basis is `transpose(P) * C`. The GLB still contains baked geometry in metres, not this frame hierarchy.
+
 ## Match materials to a GLB
 
 ```sh
