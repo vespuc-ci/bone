@@ -3,6 +3,11 @@ namespace bone
 // Names here are relative to the staged input directory, never command arguments.
 priv struct RecipeFile { name: str, text: str }
 
+@derive(Copy)
+priv enum RecipeKind { Cloth, Surface }
+
+priv struct RecipeSnapshot { files: Vec<RecipeFile>, kind: RecipeKind }
+
 priv fn recipe_error(field: str, message: str) -> Invalid {
     Invalid { code: "E_RECIPE", message: message.clone(), detail: .Some(Diagnostic { line: 0, channel: field.clone() }) }
 }
@@ -11,6 +16,7 @@ priv fn recipe_error(field: str, message: str) -> Invalid {
 // future file-valued setting cannot silently bypass snapshotting.
 priv fn cloth_setting(key: str) -> bool {
     match key {
+        "construction" | "pile_height_mm" | "nap_axis" |
         "weave" | "seed" | "threads" | "weft_threads" | "weft_diameter_mm" |
         "warp_turns" | "weft_turns" | "warp_plies" | "weft_plies" | "twist" |
         "flattening" | "crimp" | "melange" | "loopiness" | "loop_yarn" |
@@ -26,6 +32,67 @@ priv fn cloth_setting(key: str) -> bool {
     }
 }
 
+// Surface recipes are staged without their source directory. Admit only the
+// scalar fields in Fiber's native surface contract, so no current or future
+// file-valued setting can silently read outside the snapshot.
+priv fn surface_setting(key: str) -> bool {
+    match key {
+        "family" | "seed" | "mask_locked" | "tile_mm" | "color" |
+        "varnish" | "paint" | "polish" | "dressing" | "gloss" | "sheen" |
+        "resin" | "glaze" | "coating" | "grain_mm" | "grain_flow" |
+        "knot_mm" | "cut" | "scratch_density" | "pore_depth_mm" |
+        "mortar_mm" | "aggregate_mm" | "body_mm" | "frost_mm" | "fiber_mm" |
+        "fiber_direction" | "brush_direction" | "brush_mm" | "machining" |
+        "machining_mm" | "vein_spacing_mm" | "branching" | "crystal_mm" |
+        "cavity_density" | "ply_mm" | "transmission" | "ior" | "thickness_mm" |
+        "subsurface" | "scattering_mm" | "emission_color" | "luminance_cd_m2" |
+        "micrograin" | "micrograin_mm" | "micrograin_seed" | "micrograin_depth_mm" |
+        "scratch_seed" | "rust" | "rust_seed" | "pore_pitch_mm" | "mold_mm" |
+        "cell_mm" | "relief_mm" | "porosity" | "tow_mm" | "detail_mm" |
+        "layout" | "layout_direction" | "layout_x_mm" | "layout_y_mm" |
+        "piece_width_mm" | "piece_length_mm" | "joint_mm" | "piece_variation" |
+        "layout_seed" | "joint_color" | "joint_roughness" => true,
+        _ => false,
+    }
+}
+
+priv fn family_recipe(text: str) -> bool {
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let pair = line.split("=")
+        if pair.len() == 2 && pair[0].trim() == "family" { return true }
+    }
+    false
+}
+
+priv fn surface_snapshot(text: str) -> Vec<RecipeFile> fails { Invalid } {
+    let seen: Set<str> = Set.new()
+    let family = false
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let pair = line.split("=")
+        if pair.len() != 2 || pair[1].trim().is_empty() {
+            fail recipe_error("recipe", "expected key = value in one native surface recipe")
+        }
+        let key = pair[0].trim()
+        let value = pair[1].trim()
+        if !seen.insert(key.clone()) { fail recipe_error(key, "duplicate Fiber field: $key") }
+        if key == "family" { family = true }
+        if key == "input_albedo" || key == "input_mask" || key == "input_height" {
+            if value != "none" {
+                fail recipe_error(key, "native surface recipes must be self-contained; bind a finished manifest.json for PNG inputs")
+            }
+        } else if !surface_setting(key) {
+            fail recipe_error(key, "unsupported native surface field here: $key")
+        }
+    }
+    if seen.len() == 0 { fail recipe_error("recipe", "empty Fiber input") }
+    if !family { fail recipe_error("family", "expected one native surface family") }
+    [RecipeFile { name: "recipe.fiber", text: text.clone() }]
+}
+
 priv fn recipe_text(root: str, path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
     let data = local_file(root, path, 65536)?
     let text = data.to_str() catch { std.Malformed { .. } => fail recipe_error(path, "expected UTF-8") }
@@ -33,18 +100,15 @@ priv fn recipe_text(root: str, path: str) -> str needs { std.sys.Fs, std.os.Libc
     text
 }
 
-// A single recipe may name a preset and that preset one parent. Each of the
-// three files may refer to a palette relative to its own directory.
-priv fn recipe_snapshot(root: str, relative: str) -> Vec<RecipeFile> needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
-    if !safe_relative(relative) || !relative.ends_with(".fiber") {
-        fail recipe_error("recipe", "expected a local .fiber file")
-    }
+// A single cloth recipe may name a preset and that preset one parent. Each of
+// the three files may refer to a palette relative to its own directory.
+priv fn cloth_snapshot(root: str, relative: str, first: str) -> Vec<RecipeFile> needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
     let base = std.path.parent(relative) ?? ""
     let files: Vec<RecipeFile> = []
     let name = "recipe.fiber"
     let path = relative.clone()
     for depth in 0..3 {
-        let text = recipe_text(root, path)?
+        let text = if depth == 0 { first.clone() } else { recipe_text(root, path)? }
         let dir = std.path.parent(name) ?? ""
         let next = ""
         let seen: Set<str> = Set.new()
@@ -71,7 +135,7 @@ priv fn recipe_snapshot(root: str, relative: str) -> Vec<RecipeFile> needs { std
                     files.push(RecipeFile { name: palette, text: colors })
                 }
             } else if (depth == 0 && key == "preset") || (depth == 1 && key == "extends") {
-                let builtins: Vec<str> = ["linen", "cotton", "denim", "canvas", "wool", "satin"]
+                let builtins: Vec<str> = ["linen", "cotton", "denim", "canvas", "wool", "satin", "knit", "velvet", "carpet"]
                 if builtins.contains(value) { continue }
                 if !safe_relative(value) || !value.ends_with(".preset") {
                     fail recipe_error(key, "expected a built-in or relative .preset file")
@@ -86,4 +150,15 @@ priv fn recipe_snapshot(root: str, relative: str) -> Vec<RecipeFile> needs { std
         path = std.path.join(base, name)
     }
     files
+}
+
+priv fn recipe_snapshot(root: str, relative: str) -> RecipeSnapshot needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    if !safe_relative(relative) || !relative.ends_with(".fiber") {
+        fail recipe_error("recipe", "expected a local .fiber file")
+    }
+    let text = recipe_text(root, relative)?
+    if family_recipe(text) {
+        return RecipeSnapshot { files: surface_snapshot(text)?, kind: .Surface }
+    }
+    RecipeSnapshot { files: cloth_snapshot(root, relative, text)?, kind: .Cloth }
 }

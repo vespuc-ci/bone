@@ -2,7 +2,9 @@ namespace bone
 
 priv struct Cloth {
     color: std.bytes.Bytes, normal: std.bytes.Bytes, orm: std.bytes.Bytes,
-    repeat_mm: f64, pixels: u64, version: str
+    repeat_mm: f64, pixels: u64, version: str,
+    transmission: f64 = 0.0, ior: f64 = 1.5, grain_v: bool = false,
+    unrepresented: Vec<str> = ["height_mm","sheen_weight","anisotropy"]
 }
 
 // Recipe and source references are provenance, not inputs to a finished bake.
@@ -87,13 +89,9 @@ priv fn check_cloth_manifest(m: ClothManifest) fails { Invalid } {
     }
 }
 
-priv fn read_cloth(root: str, relative: str) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
-    let data = cloth_file(root,relative,64*1024,"manifest")?
+priv fn read_standard_cloth(root: str, relative: str, data: std.bytes.Bytes) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
     let m = std.json.decode_bytes<ClothManifest>(data.view_of()) catch {
         std.json.Bad { at,field,expected,.. } => {
-            // Proofs lack the rest of the bake fields. Diagnose the input, not a missing map.
-            let schema = std.json.Cursor.new(data.view_of()).str_or("schema","") ?? ""
-            if schema == "fiber/proof/1" { fail cloth_error("schema","provide a finished Standard bake, not a preview") }
             fail cloth_error(field ?? "manifest","expected $expected at byte $at; provide a finished Standard bake")
         }
     }
@@ -118,4 +116,20 @@ priv fn read_cloth(root: str, relative: str) -> Cloth needs { std.sys.Fs, std.os
         }
     }
     Cloth { color:move color, normal:move normal, orm:png(n,orm.view_of()), repeat_mm:m.tile_mm, pixels:n, version:move m.version }
+}
+
+// Keep the established entry point for baked recipes and direct manifests.
+// Each schema has its own contract; none is a fallback for another one.
+priv fn read_maps(root: str, relative: str, expected: str) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let data = cloth_file(root,relative,64*1024,"manifest")?
+    let schema = std.json.Cursor.new(data.view_of()).str_or("schema","") ?? ""
+    if !expected.is_empty() && schema != expected { fail cloth_error("schema","expected $expected from this recipe") }
+    match schema {
+        "fiber/1" => read_standard_cloth(root,relative,data)?,
+        "fiber/surface/1" => read_surface_maps(root,relative,data)?,
+        "bone/maps/1" => read_independent_maps(root,relative,data)?,
+        "fiber/proof/1" => fail cloth_error("schema","provide a finished Standard bake, not a preview"),
+        "fiber/surface/2" => fail cloth_error("schema","expected native square fiber/surface/1; rectangular or selected surface/2 exports are unsupported"),
+        _ => fail cloth_error("schema","expected fiber/1, fiber/surface/1, or bone/maps/1"),
+    }
 }

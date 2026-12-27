@@ -7,7 +7,7 @@ priv fn cloth_rows(raw: [u8], n: u64, layer: ClothLayer, field: str) -> Vec<u8> 
     if raw.len() < 33 || std.bytes.load_u32_be(raw,0) != 0x89504e47 || std.bytes.load_u32_be(raw,4) != 0x0d0a1a0a {
         fail cloth_error(field,"$name: expected PNG")
     }
-    let rgb = layer.purpose == "base_color" || layer.purpose == "normal"
+    let rgb = layer.purpose == "base_color" || layer.purpose == "normal" || layer.purpose == "orm"
     let kind: u8 = if rgb { 2 } else { 0 }
     let stream = std.bytes.Bytes.new()
     let at: u64 = 8

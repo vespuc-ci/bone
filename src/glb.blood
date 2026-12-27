@@ -31,7 +31,8 @@ priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str, write: bool) {
         if chart.u_mm_per_uv is .Some(u) && chart.v_mm_per_uv is .Some(dy) {
             range.u = u
             range.v = dy
-            range.scale = chart.scale.clone()
+            // A later exact cap must not hide an approximate edge band.
+            if range.scale != "approximate" { range.scale = chart.scale.clone() }
         } else { range.partial = true }
     }
     buf.geo.ranges.push(move range)
@@ -116,6 +117,7 @@ priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool, su
         image(mut buf,cloth.orm,"cloth$i.orm")
     }
     let materials: Vec<str> = []
+    let optical = false
     for item in paints {
         let r = unit01(item.rgb.x)
         let g = unit01(item.rgb.y)
@@ -127,6 +129,11 @@ priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool, su
         if surfaces.by_paint.lookup(item.name) is .Some(index) {
             // glTF defaults to unit factors. Do not retain paint tint, roughness or metallic.
             let base = first + 3*index
+            let maps = surfaces.maps[index]
+            if maps.transmission != 0.0 || maps.ior != 1.5 {
+                optical = true
+                label.push(",\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":${maps.transmission}},\"KHR_materials_ior\":{\"ior\":${maps.ior}}}")
+            }
             let orm = base+2
             materials.push("{\"name\":$label,\"normalTexture\":{\"index\":${base+1}},\"occlusionTexture\":{\"index\":$orm},\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":$base},\"metallicRoughnessTexture\":{\"index\":$orm}}}")
         } else if bases.lookup(item.texture) is .Some(base) {
@@ -136,6 +143,7 @@ priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool, su
         }
     }
     let result = "\"materials\":[${std.text.join(materials, ",")}],"
+    if optical { result.push("\"extensionsUsed\":[\"KHR_materials_transmission\",\"KHR_materials_ior\"],") }
     if buf.images.len() > 0 {
         let textures: Vec<str> = []
         for i in 0..buf.images.len() { textures.push("{\"source\":$i,\"sampler\":0}") }
@@ -172,6 +180,31 @@ priv fn pack_geometry(move d: Document, write: bool) -> Buffer {
     buf
 }
 
+priv fn packed_float(data: [u8], at: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(data,at)).to_f64()
+}
+
+priv fn packed_axis(data: [u8], at: u64) -> Point {
+    xyz(packed_float(data,at),packed_float(data,at+4),packed_float(data,at+8))
+}
+
+// Fiber wood grows along V. Rotate the physical chart to (-v,u), including
+// its normal-map frame. A quarter turn preserves tangent handedness.
+priv fn turn_grain(mut data: std.bytes.Bytes, r: UvRange, i: u64) {
+    let uv = r.offset+8*i
+    let u = std.bytes.load_u32_le(data.view_of(),uv)
+    let v = std.bytes.load_u32_le(data.view_of(),uv+4)
+    data.put_u32_le(uv,v ^ 0x80000000)
+    data.put_u32_le(uv+4,u)
+    let at = r.offset+8*r.count+16*i
+    let n = packed_axis(data.view_of(),r.offset-12*r.count+12*i)
+    let t = packed_axis(data.view_of(),at)
+    let du = mul(cross(n,t),-packed_float(data.view_of(),at+12))
+    data.put_u32_le(at,du.x.to_f32().to_bits())
+    data.put_u32_le(at+4,du.y.to_f32().to_bits())
+    data.put_u32_le(at+8,du.z.to_f32().to_bits())
+}
+
 priv fn painted_glb(mut buf: Buffer, stylized: bool, surfaces: Surfaces) -> std.bytes.Bytes fails { Invalid } {
     let roots: Vec<u64> = []
     for i in 0..buf.geo.nodes.len() { roots.push(i) }
@@ -192,6 +225,7 @@ priv fn painted_glb(mut buf: Buffer, stylized: bool, surfaces: Surfaces) -> std.
                 }
                 buf.data.put_u32_le(offset,value.to_bits())
             }
+            if surfaces.maps[idx].grain_v { turn_grain(mut buf.data,r,i) }
         }
     }
     let paints = std.mem.replace(mut buf.geo.paints,[])

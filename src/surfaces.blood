@@ -52,7 +52,7 @@ priv struct Surfaces {
 priv fn load_surface(root: str, link: MaterialLink, opts: BakeOptions) -> BakeResult
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid } {
     if link.path.ends_with(".fiber") { return resolve_recipe(root,link.path,opts)? }
-    BakeResult { cloth:read_cloth(root,link.path)?, baked:false }
+    BakeResult { cloth:read_maps(root,link.path,"")?, baked:false }
 }
 
 priv fn resolve_surfaces(root: str, links: Vec<MaterialLink>, geo: Geometry, opts: BakeOptions) -> Surfaces
@@ -89,7 +89,7 @@ priv fn resolve_surfaces(root: str, links: Vec<MaterialLink>, geo: Geometry, opt
         surfaces.reports.push(SurfaceReport {
             slot:"paint:${link.name}", path:link.path.clone(), pixels:cloth.pixels,
             repeat_mm:cloth.repeat_mm, generator:cloth.version.clone(),
-            unrepresented:["height_mm","sheen_weight","anisotropy"],
+            unrepresented:cloth.unrepresented.clone(),
             approximate_scale_parts:move approximate, unknown_scale_parts:move unknown
         })
     }

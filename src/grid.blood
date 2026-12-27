@@ -73,14 +73,17 @@ priv fn grid_face(mut mesh: Mesh, mut prov: Vec<u64>, boxes: Vec<Block>, ax: u64
     let a_ax = (ax+1)%3
     let b_ax = (ax+2)%3
     let n = mul(axes[ax], sign)
-    let vdir = cross(n, axes[a_ax])
-    let b_pos = dot(vdir, axes[b_ax]) > 0.0
+    // Keep the established vertex order, but orient grain U along local X
+    // on every face where X is tangent. X-normal end faces use local Z.
+    let udir = if ax == 0 { FRONT } else { RIGHT }
+    let vdir = cross(n, udir)
+    let b_pos = dot(cross(n,axes[a_ax]), axes[b_ax]) > 0.0
     let k = mesh.points.len()
     for j in 0..4 {
         let av = if j%2 == 0 { a_lo } else { a_hi }
         let bv = if (j < 2) == b_pos { b_lo } else { b_hi }
         let p = grid_pt(ax, plane, av, bv)
-        geo_vertex(mut mesh, p, n, dot(p, axes[a_ax])/UV_SCALE, dot(p, vdir)/UV_SCALE, 1.0, axes[a_ax])
+        geo_vertex(mut mesh, p, n, dot(p, udir)/UV_SCALE, dot(p, vdir)/UV_SCALE, 1.0, udir)
     }
     triangle(mut mesh, k, k+1, k+2)
     triangle(mut mesh, k+1, k+3, k+2)
@@ -297,5 +300,9 @@ priv fn grid_boolean(boxes: Vec<Block>, mat: u64) -> (Mesh, Vec<u64>) fails { In
             }
         }
     }
+    mesh.charts.push(UvChart {
+        surface:"planar_faces", first_index:0, index_count:mesh.indices.len(), scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE)
+    })
     (mesh, prov)
 }
