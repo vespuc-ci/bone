@@ -1,0 +1,29 @@
+model Folio
+# Open book cabinet. The distance between deck undersides tracks the width.
+control width = 600mm
+range width = 450mm, 1000mm
+control shelves = 3
+derive stock = 18mm
+derive opening = width - 2*stock
+derive rise = width + 400mm
+# Leave at least 182 mm clear in every bay.
+range shelves = 1, rise/200mm - 1
+derive pitch = rise/(shelves+1)
+derive gap = 2mm
+paint timber walnut = 0.39, 0.19, 0.08, 0, 0.38
+paint lining = 0.028, 0.105, 0.092, 0, 0.56
+paint brass = 0.78, 0.43, 0.13, 1, 0.31
+
+# Turned feet with brass ferrules, front and rear.
+derive stance = width/2 - 46mm
+part ferrule brass = cylinder 14mm, 16mm, 1mm | offset stance, 0mm, -122mm | linear 2, 0mm, 0mm, 244mm | mirror x
+part foot timber = loft 14mm:0mm, 22mm:62mm, 22mm:70mm, 19mm:74mm | offset stance, 16mm, -122mm | linear 2, 0mm, 0mm, 244mm | mirror x
+part base timber = box width, stock, 340mm, 2mm | offset 0mm, 90mm, 0mm
+part top timber = box width, stock, 340mm, 2mm | at base.start | offset 0mm, rise, 0mm
+part back lining = box opening, rise-stock, 8mm, 0mm | at base.end | offset 0mm, 0mm, -161mm
+
+# Stopped housings take 6 mm of each brass runner. Shelves lift out.
+derive seat = pitch - stock - 10mm
+part side timber = machine stock panel stock, rise-stock, 330mm; cut housing -7mm, seat, 0mm, 8mm, 10mm, 276mm linear shelves, 0mm, pitch, 0mm | at base.end | offset (width-stock)/2, 0mm, 0mm | mirror x
+part runner brass = box 20mm, 10mm, 276mm, 0mm | at base.end | offset opening/2-4mm, seat, 0mm | linear shelves, 0mm, pitch, 0mm | mirror x
+part shelf timber = box opening-2*gap, stock, 308mm, 1mm | at base.start | offset 0mm, pitch, 0mm | linear shelves, 0mm, pitch, 0mm

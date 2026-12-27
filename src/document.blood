@@ -14,6 +14,8 @@ priv struct Document {
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
     faces: Map<str,Basis>, rows: Map<str,ControlRow> = Map.new(),
     endpoints: Map<str,Basis> = Map.new(),
+    controls: Map<str,str> = Map.new(),
+    presets: Vec<Preset> = [],
     current_param: str, current_component: str = "",
     inspect: bool, fields: Vec<Field> = [], constraints: Vec<Constraint> = [],
     styled: Set<str>, simple: bool, vertices: u64 = 0
@@ -358,7 +360,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         if op == "face" { faces.push(arg.clone()); continue }
         if op == "nudge" || op == "turn" || op == "snap" { continue }
         if !seen.insert(op.clone()) { fail problem(line,"duplicate placement '$op'") }
-        if op == "repeat" || op == "linear" || op == "arc" || op == "mirror" { continue }
+        if op == "when" || op == "repeat" || op == "linear" || op == "arc" || op == "mirror" { continue }
         if op == "rotate" { rotation = triple(arg,doc.vars,2,line)?; continue }
         if op == "offset" { offset = triple(arg,doc.vars,1,line)?; continue }
         if op == "at" || op == "on" || op == "follow" {
@@ -540,6 +542,15 @@ priv fn make_parts(mut doc: Document, name: str, ink: str, body: str, span: Sour
     let first = doc.parts.len()
     let mat = paint_index(doc.paints,ink,line)?
     let clauses = body.split("|")
+    // A guard applies to the whole declaration, before expanding any pattern.
+    let enabled: Option<u64> = .None
+    for j in 1..clauses.len() {
+        let (op,arg) = command(clauses[j])
+        if op != "when" { continue }
+        if enabled.is_some() { fail problem(line,"duplicate placement 'when'") }
+        enabled = .Some(whole(arg,doc.vars,0,1,line)?)
+    }
+    if enabled is .Some(flag) && flag == 0 { return }
     let pattern = Pattern { step:xyz(0.0,0.0,0.0) }
     let mirror = ""
     let indexed = false
@@ -595,7 +606,7 @@ priv struct SourceSpan { line: u64, start_byte: u64, end_byte: u64 }
 priv struct Field {
     name: str, definition_id: str, source: SourceSpan, style_override: Option<str>,
     kind: str, unit: str, value: f64, bounds: Option<Bounds> = .None,
-    expression: str, computed: bool, editable: bool
+    expression: str, computed: bool, editable: bool, control: bool = false
 }
 
 // Only a single, optionally signed number is a replacement target. Reuse the
@@ -624,20 +635,73 @@ priv fn field(name: str, scope: str, text: str, q: Qty, line: u64, end: u64) -> 
         source:SourceSpan { line, start_byte:end-text.len(), end_byte:end },
         style_override:if styled { .Some(scope.clone()) } else { .None },
         kind:expr_kind_label(q.kind), unit:move unit, value:q.value,
-        expression:text.clone(), computed, editable:scope != "anchor" && !computed
+        expression:text.clone(), computed, control:scope == "control", editable:scope != "anchor" && scope != "derive" && !computed
     }
 }
 
+@derive(std.Json)
 priv struct Edit { definition_id: str, value: str }
+
+@derive(std.Json)
+priv struct Preset { name: str, settings: Vec<Edit> }
+
+priv fn define_preset(mut doc: Document, name: str, body: str, line: u64) fails { Invalid } {
+    let settings: Vec<Edit> = []
+    let seen: Set<str> = Set.new()
+    for pair in body.split(",") {
+        let tokens = pair.split(":")
+        if tokens.len() != 2 { fail problem(line,"expected preset $name = control:value, ...") }
+        let key = tokens[0].trim()
+        let .Some(id) = doc.controls.lookup(key) else { fail problem(line,"declare control '$key' before preset $name") }
+        if !seen.insert(key.clone()) { fail problem(line,"duplicate control '$key' in preset $name") }
+        if seen.len() > MAX_TARGETS { fail problem(line,"preset limit is $MAX_TARGETS controls") }
+        let value = tokens[1].trim()
+        let .Some(q) = literal(value,line)? else { fail problem(line,"expected a literal for $key") }
+        let target = expr_lookup(doc.vars,key,line)?
+        if target.kind != q.kind { fail problem(line,"expected ${expr_kind_label(target.kind)} for $key") }
+        settings.push(Edit { definition_id:id.clone(), value:move value })
+    }
+    doc.presets.push(Preset { name:name.clone(), settings:move settings })
+}
 
 // Re-resolve the active definition from the same snapshot used for the edit.
 // Never accept a caller-supplied offset or replace by matching text globally.
 priv fn edited_source(source: str, style: str, edit: Edit) -> str fails { Invalid } {
+    let (next,_) = edit_fields(source,style,[edit.clone()],.None)?
+    move next
+}
+
+priv fn edit_fields(source: str, style: str, edits: Vec<Edit>, preset: Option<str>) -> (str,Vec<str>) fails { Invalid } {
     let doc = document(source,style,true)?
-    let id = edit.definition_id
-    let value = edit.value
+    let pending: Map<str,str> = Map.new()
+    let ids: Vec<str> = []
+    for edit in edits {
+        let id = edit.definition_id
+        if pending.contains(id) { fail Invalid { code:"E_FIELD", message:"duplicate edit '$id'" } }
+        pending.insert(id.clone(),edit.value.clone())
+        ids.push(id.clone())
+    }
+    if preset is .Some(name) {
+        let found = for p in doc.presets {
+            if p.name != name { continue }
+            for setting in p.settings {
+                let id = setting.definition_id
+                if pending.contains(id) { continue }
+                pending.insert(id.clone(),setting.value.clone())
+                ids.push(id.clone())
+            }
+            break true
+        } else { false }
+        if !found { fail Invalid { code:"E_PRESET",message:"unknown preset '$name'; inspect the model for presets" } }
+        if ids.len() > MAX_TARGETS { fail Invalid { code:"E_FIELD",message:"at most $MAX_TARGETS fields including preset defaults" } }
+    }
+    // Active fields are in source order. Copy untouched bytes once, even if
+    // replacements change length or the request lists the last field first.
+    let next = ""
+    let cursor: u64 = 0
     for f in doc.fields {
-        if f.definition_id != id { continue }
+        let id = f.definition_id
+        let .Some(value) = pending.remove(id) else { continue }
         let span = f.source
         let d = Diagnostic {
             line:span.line, definition_id:id.clone(), source:.Some(span),
@@ -658,15 +722,19 @@ priv fn edited_source(source: str, style: str, edit: Edit) -> str fails { Invali
             d.actual_kind = expr_kind_label(q.kind)
             fail Invalid { code:"E_UNIT", message:"expected ${f.kind} for $id", detail:.Some(move d) }
         }
-        if source.len()-f.expression.len()+value.len() > DOCUMENT_LIMIT {
-            fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" }
-        }
-        let next = source[0..span.start_byte].clone()
+        next.push(source[cursor..span.start_byte])
         next.push(value)
-        next.push(source[span.end_byte..source.len()])
-        return move next
+        cursor = span.end_byte
     }
-    fail Invalid { code:"E_FIELD", message:"no active definition '$id' for style $style" }
+    if !pending.is_empty() {
+        let id = pending.keys_view()[0]
+        fail Invalid { code:"E_FIELD", message:"no active definition '$id' for style $style" }
+    }
+    next.push(source[cursor..source.len()])
+    if next.len() > DOCUMENT_LIMIT {
+        fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" }
+    }
+    (move next,move ids)
 }
 
 priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { Invalid } {
@@ -685,8 +753,10 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     if op == "style" && h.len() == 3 && (name == "A" || name == "C") {
         let key = h[2]
         identifier(key,line)?
-        if doc.current_param != key { fail problem(line,"put the style override directly after param $key") }
+        if doc.current_param != key { fail problem(line,"put the style override directly after param or control $key") }
         if !doc.styled.insert("$name:$key") { fail problem(line,"duplicate style override $key") }
+        let control = doc.controls.contains(key)
+        if control && literal(body,line)?.is_none() { fail problem(line,"control $key requires a literal style value") }
         let value = expression(body,doc.vars,line)?
         for v in mut doc.vars {
             if v.name == key {
@@ -700,10 +770,12 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
                 }
                 if doc.simple == (name == "A") {
                     v.amount = value
+                    if control { doc.controls.insert(key.clone(),"style:$name:$key") }
                     // A style can only follow its parameter (or its other style).
                     if doc.inspect {
                         let last = doc.fields.len()-1
                         doc.fields[last] = field(key,name,body,value,line,end)?
+                        doc.fields[last].control = control
                     }
                 }
                 return
@@ -713,7 +785,13 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     }
     doc.current_param = ""
     if op == "range" && h.len() == 2 {
-        let bounds = check_range(name,body,doc.vars,line)?
+        let bounds = check_range(name,body,doc.vars,line) catch {
+            Invalid { code,message,detail } => {
+                let d = detail ?? Diagnostic { line }
+                if doc.controls.lookup(name) is .Some(id) { d.definition_id = id.clone() }
+                fail Invalid { code,message,detail:.Some(move d) }
+            },
+        }
         if doc.inspect {
             for f in mut doc.fields {
                 if f.name != name { continue }
@@ -734,8 +812,14 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         for token in name.split(".") { identifier(token,line)? }
     } else { identifier(name,line)? }
     if !doc.names.insert(name.clone()) { fail problem(line,"duplicate name '$name'") }
-    if op == "param" && h.len() == 2 {
-        doc.current_param = name.clone()
+    if op == "preset" && h.len() == 2 {
+        define_preset(mut doc,name,body,line)?
+    } else if (op == "param" || op == "control" || op == "derive") && h.len() == 2 {
+        if op != "derive" { doc.current_param = name.clone() }
+        if op == "control" {
+            if literal(body,line)?.is_none() { fail problem(line,"control $name requires a numeric literal; use derive for expressions") }
+            doc.controls.insert(name.clone(),"control:$name")
+        }
         let q = expression(body,doc.vars,line)?
         if doc.inspect { doc.fields.push(field(name,op,body,q,line,end)?) }
         doc.vars.push(Binding { name:name.clone(),amount:q })

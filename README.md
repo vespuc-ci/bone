@@ -38,6 +38,14 @@ Compare the two GLBs. The sample starts at 228 mm, so the hinge and shade rise 7
 
 `edit` and `export` require fresh paths on a filesystem that supports hard links. If the source changes, inspect it again before editing.
 
+To change several values together, pass up to 16 distinct ID/value pairs from the same inspection. Bone checks the final model, not the intermediate steps. If any change fails, it writes no file.
+
+```sh
+./out/csbone edit "$src" C "$rev" param:rise 300mm param:reach 290mm out/extended.bone
+```
+
+A single edit returns `definition_id`; a multi-edit returns `definition_ids` in request order.
+
 ## Choose your next step
 
 - **Write a model:** `./out/csbone rules cylinder rotate` returns the syntax and prerequisites for those operations.

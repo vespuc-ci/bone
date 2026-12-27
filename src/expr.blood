@@ -8,13 +8,14 @@ namespace bone
 //   sum     := term (("+" | "-") term)*
 //   term    := factor (("*" | "/") factor)*
 //   factor  := ("+" | "-") factor | primary
-//   primary := number | name | "(" sum ")" | ("sin" | "cos") "(" sum ")"
+//   primary := number | name | "(" sum ")" | ("sin" | "cos" | "seeded") "(" sum ")"
 //
 // Numbers are decimal literals with an optional unit suffix: "mm", "cm"
 // and "m" scale to millimetres; "deg" is an angle; no suffix is a scalar.
 // Names may be dotted ("foo.top.x") and resolve against Binding entries
 // supplied by the caller; the latest matching binding wins.
 // sin/cos take a deg angle and return a scalar.
+// seeded takes an integer scalar in 0..1000000 and returns a scalar in [0,1).
 //
 // Kind rules: addition/subtraction need equal kinds. Multiplication
 // allows at most one measured operand (scalar*length, scalar*angle).
@@ -23,10 +24,10 @@ namespace bone
 //
 // Every failure is Invalid { code: "E_EXPR", message: "line N: ..." }.
 // Inputs over EXPR_MAX_LEN bytes, or nested deeper than EXPR_MAX_DEPTH
-// (parentheses, unary signs, sin/cos arguments), are rejected up front.
+// (parentheses, unary signs, function arguments), are rejected up front.
 // A number directly followed by "e"/"E" and digits reads as a decimal
-// exponent, so "2e3" is 2000, not 2 * e3. The names "sin"/"cos" call the
-// functions only when "(" follows; otherwise they resolve as variables.
+// exponent, so "2e3" is 2000, not 2 * e3. Function names resolve as
+// variables unless followed by "(".
 
 @derive(Copy)
 priv struct Qty { value: f64, kind: u64 }
@@ -156,6 +157,16 @@ priv fn expr_number(mut p: ExprCursor) -> Qty fails { Invalid } {
     fail expr_error(p.line, "unknown unit '$unit'")
 }
 
+priv fn expr_seeded(arg: Qty, line: u64) -> Qty fails { Invalid } {
+    if arg.kind != 0 || arg.value < 0.0 || arg.value > 1000000.0 || std.f64.floor(arg.value) != arg.value {
+        fail expr_error(line, "seeded expects an integer scalar in 0..1000000")
+    }
+    // Keep 53 bits so conversion to f64 cannot round the sample up to 1.
+    let scale: u64 = 9007199254740992
+    let sample = std.rand.splitmix_word(arg.value.to_u64(), 0) % scale
+    Qty { value: sample.to_f64() / scale.to_f64(), kind: 0 }
+}
+
 priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
     let start = p.pos
     p.pos += 1
@@ -168,7 +179,7 @@ priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fai
         if dot && prev_dot { fail expr_error(p.line, "malformed name '$name'") }
         prev_dot = dot
     }
-    if name == "sin" || name == "cos" {
+    if name == "sin" || name == "cos" || name == "seeded" {
         expr_skip_ws(mut p)
         if expr_peek(p) == 40 {
             p.pos += 1
@@ -176,6 +187,7 @@ priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fai
             expr_skip_ws(mut p)
             if expr_peek(p) != 41 { fail expr_error(p.line, "expected ')' after $name argument") }
             p.pos += 1
+            if name == "seeded" { return expr_seeded(arg, p.line)? }
             if arg.kind != 2 { fail expr_error(p.line, "$name expects an angle (deg)") }
             let rad = arg.value * EXPR_DEG_TO_RAD
             let v = if name == "sin" { std.f64.sin(rad) } else { std.f64.cos(rad) }
