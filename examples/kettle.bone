@@ -1,0 +1,59 @@
+model Bram
+# A 1.8 litre enamel stovetop kettle. Body centred on Y, base at y = 0, spout toward +X.
+# The body profile is fixed just below the rim and through the shoulder, so every bracket,
+# lid and spout anchor tracks bodyHeight; only the arch and its uprights track handleRise.
+param bodyHeight = 140mm
+range bodyHeight = 120mm, 160mm
+param handleRise = 140mm
+range handleRise = 122mm, 158mm
+
+paint enamel = 0.016, 0.100, 0.060, 0, 0.17
+paint steel = 0.66, 0.69, 0.72, 0.90, 0.34
+paint brass = 0.87, 0.55, 0.19, 0.95, 0.24
+paint walnut = 0.38, 0.19, 0.085, 0, 0.42
+
+# Strap length that carries the upright from its pad to the grip axis at any handleRise.
+param strap = (handleRise + 12mm) / 0.995
+
+anchor top = 0mm, bodyHeight, 0mm
+anchor collarTop = 0mm, bodyHeight + 8mm, 0mm
+anchor ferruleBase = 0mm, bodyHeight + 17.4mm, 0mm
+
+# Riveted shoulder pad. The surface at bodyHeight - 11mm lies on a 48 deg shoulder cone,
+# so the flat pad, the pad face and both rivets share one tilt and stay flush at any height.
+anchor padFoot = 57.86mm, bodyHeight - 14.01mm, 0mm
+anchor rivetOne = 57.57mm, bodyHeight - 5.93mm, 0mm
+anchor rivetTwo = 65.87mm, bodyHeight - 15.14mm, 0mm
+anchor strapFoot = 62.0mm, bodyHeight - 12.0mm, 0mm
+anchor gripNear = -54mm, bodyHeight + handleRise, 0mm
+
+# Spout centreline: flare root buried in the wall, sweep rising in an S to the lip.
+anchor spoutRoot = 44mm, 0.34 * bodyHeight, 0mm
+anchor spoutStart = 101mm, 0.34 * bodyHeight, 0mm
+anchor spoutC1 = 133mm, 0.34 * bodyHeight + 7mm, 0mm
+anchor spoutC2 = 108mm, bodyHeight - 22mm, 0mm
+anchor spoutMouth = 136mm, bodyHeight - 12mm, 0mm
+
+# Rolled steel base rim and the full enamelled body of revolution.
+part rim steel = cylinder 77.6mm, 11mm, 3mm
+part body enamel = revolve 70mm:0mm, 74mm:2mm, 76mm:6mm, 76.8mm:14mm, 76.8mm:bodyHeight-78mm, 76.2mm:bodyHeight-62mm, 75mm:bodyHeight-48mm, 73mm:bodyHeight-36mm, 70mm:bodyHeight-26mm, 67mm:bodyHeight-19mm, 63mm:bodyHeight-13mm, 58.5mm:bodyHeight-8mm, 56mm:bodyHeight-4mm, 54.5mm:bodyHeight-1.5mm, 53.5mm:bodyHeight
+
+# Visible steel collar, domed lid seated inside it, brass ferrule and turned walnut knob.
+part collar steel = cylinder 55.5mm, 8mm, 1.5mm | at top
+part lid enamel = revolve 51.5mm:0mm, 51.5mm:1mm, 51mm:2.2mm, 50mm:3.5mm, 48mm:4.9mm, 45mm:6.2mm, 41mm:7.4mm, 36mm:8.4mm, 30mm:9.2mm, 23mm:9.8mm, 15mm:10.2mm, 7mm:10.4mm | at collarTop
+part ferrule brass = cone 11mm, 8.8mm, 9mm | at ferruleBase
+part knob walnut = revolve 6.2mm:0mm, 8.2mm:1.4mm, 9.7mm:3.4mm, 10.3mm:6mm, 10.3mm:8.4mm, 9.5mm:10.4mm, 7.5mm:12mm, 5.2mm:13mm, 4.6mm:13.4mm | at ferrule.end
+
+# Spout: a lofted fairing that grows out of the wall, the enamel tube, then a long tapered
+# steel nozzle and a rolled lip. Root bulge 33mm across, tube 23mm, lip 16mm.
+part spoutBase enamel = loft 24mm:0mm, 23.4mm:5mm, 21.8mm:12mm, 19.5mm:21mm, 17mm:30mm, 14.8mm:39mm, 13mm:47mm, 12mm:54mm, 11.6mm:59mm | at spoutRoot | rotate 0deg, 0deg, -90deg
+part spout enamel = sweep 11.6mm, spoutStart, spoutC1, spoutC2, spoutMouth
+part nozzle steel = cone 12.2mm, 6.4mm, 26mm | at spoutMouth | rotate 0deg, 0deg, -70deg
+part lip steel = cone 6.4mm, 7.9mm, 4mm | at nozzle.end | rotate 0deg, 0deg, -70deg
+
+# Flat riveted pads on the shoulder, paired domed rivets, flat steel straps and walnut grip.
+part pad steel = cylinder 11mm, 6mm, 1.8mm | at padFoot | rotate 0deg, 0deg, -48deg | mirror x
+part rivetNear steel = cylinder 2.9mm, 2.6mm, 0.8mm | at rivetOne | rotate 0deg, 0deg, -48deg | mirror x
+part rivetFar steel = cylinder 2.9mm, 2.6mm, 0.8mm | at rivetTwo | rotate 0deg, 0deg, -48deg | mirror x
+part upright steel = form 4mm, strap, 14mm, 1.5mm, 1, -10deg, 0deg | at strapFoot | mirror x
+part grip walnut = revolve 7mm:0mm, 9.4mm:3mm, 11mm:8mm, 12.2mm:14mm, 13mm:24mm, 13.3mm:40mm, 13.3mm:68mm, 13mm:84mm, 12.2mm:94mm, 11mm:100mm, 9.4mm:105mm, 7mm:108mm | at gripNear | rotate 0deg, 0deg, -90deg
