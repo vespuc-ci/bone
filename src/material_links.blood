@@ -1,0 +1,109 @@
+namespace bone
+
+@derive(std.Json)
+priv struct MaterialLink { name: str, path: str, source: SourceSpan }
+
+priv fn material_row(row: str) -> bool {
+    row.starts_with("material ") || row.starts_with("material\t")
+}
+
+priv fn link_error(link: MaterialLink, code: str, why: str, field: str) -> Invalid {
+    let id = "paint:${link.name}"
+    Invalid { code:code.clone(), message:"$id: $why", detail:.Some(Diagnostic {
+        line:link.source.line, definition_id:move id, channel:field.clone(),
+        input:link.path.clone(), source:.Some(link.source)
+    }) }
+}
+
+priv fn safe_relative(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.contains("\\") || path.contains(":") { return false }
+    for c in path.chars() { if c < 32 || c == 127 { return false } }
+    for item in path.split("/") { if item.is_empty() || item == ".." { return false } }
+    true
+}
+
+// Resolve in-project links first. Open the canonical path one component at
+// a time: replacing an intermediate directory with a link cannot redirect us.
+priv fn local_file(root: str, relative: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let bad = Invalid { code:"E_MATERIAL_PATH", message:"use a regular file inside the project: $relative" }
+    if !safe_relative(relative) { fail move bad }
+    let base = std.sys.Fs.resolve(root) ?? fail bad.clone()
+    let path = std.sys.Fs.resolve(std.path.join(base,relative)) ?? fail bad.clone()
+    let prefix = if base == "/" { "/" } else { "$base/" }
+    if !path.starts_with(prefix) || !path.starts_with("/") { fail move bad }
+    let parts = path[1..path.len()].clone().split("/")
+    for item in parts {
+        if item.is_empty() || item == "." || item == ".." { fail move bad }
+    }
+    let dir = std.os.DirFd.open_dir_nofollow("/") ?? fail bad.clone()
+    defer { std.os.DirFd.close_quiet(move dir) }
+    let last = parts.len()-1
+    for i in 0..last {
+        let child = dir.open_dir_at_nofollow(parts[i]) ?? fail bad.clone()
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir,move child))
+    }
+    let fd = dir.open_at_bytes(parts[last],std.os.o_nofollow() | std.os.O_NONBLOCK,0) ?? fail move bad
+    defer { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.read_regular_bounded_fd(fd,limit) ?? fail Invalid {
+        code:"E_MATERIAL_FILE", message:"supply a readable regular file of at most $limit bytes: $relative"
+    }
+}
+
+priv fn active_paint(d: Document, name: str) -> bool {
+    for p in d.parts { if d.paints[p.mesh.material].name == name { return true } }
+    false
+}
+
+priv fn material_links(text: str) -> Vec<MaterialLink> fails { Invalid } {
+    let links: Vec<MaterialLink> = []
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text,mut at)
+        line += 1
+        let raw = text[start..end].trim_end()
+        let row = raw.trim_start()
+        if !material_row(row) { continue }
+        let fields = row.split("=")
+        let head = words(fields[0])
+        if fields.len() != 2 || head.len() != 2 || row.len() > 2048 {
+            fail problem(line,"expected material NAME = relative/manifest.json or relative/cloth.fiber")
+        }
+        identifier(head[1],line)?
+        let path = fields[1].trim()
+        let stop = start+raw.len()
+        let link = MaterialLink { name:head[1].clone(), path:path.clone(),
+            source:SourceSpan { line,start_byte:stop-path.len(),end_byte:stop } }
+        if !safe_relative(path) || !(path.ends_with(".json") || path.ends_with(".fiber")) {
+            fail link_error(link,"E_MATERIAL_PATH","use a relative .json or .fiber path inside the project","path")
+        }
+        for prev in links {
+            if prev.name == link.name { fail link_error(link,"E_SLOT","keep one material per paint","paint") }
+        }
+        if links.len() >= 16 { fail link_error(link,"E_SLOT","use at most 16 material bindings","paint") }
+        links.push(move link)
+    }
+    links
+}
+
+priv fn bound_source(text: str, style: str, edit: Edit) -> str fails { Invalid } {
+    let d = document(text,style,false)?
+    let id = edit.definition_id
+    if !id.starts_with("paint:") || !active_paint(d,id[6..id.len()]) {
+        fail Invalid { code:"E_SLOT", message:"choose a paint:NAME from bindings" }
+    }
+    if !safe_relative(edit.value) || edit.value.contains("=") || edit.value.trim() != edit.value {
+        fail Invalid { code:"E_MATERIAL_PATH", message:"use a relative .json or .fiber path inside the project" }
+    }
+    let name = id[6..id.len()]
+    for link in d.links {
+        if link.name == name {
+            let span = link.source
+            return "${text[0..span.start_byte]}${edit.value}${text[span.end_byte..text.len()]}"
+        }
+    }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let row = "material $name = ${edit.value}"
+    if text.ends_with("\n") { "$text$row$nl" } else { "$text$nl$row" }
+}

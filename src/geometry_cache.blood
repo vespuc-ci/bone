@@ -1,0 +1,58 @@
+namespace bone
+
+// This is an opt-in, caller-owned cache, never a path from the model. Store
+// packed vertex/index bytes and their layout before any texture scaling.
+// A binding's value can change without invalidating the slot or its geometry.
+priv fn geometry_key(text: str, style: str, links: Vec<MaterialLink>) -> str {
+    let source = "bone-geometry-1:$VERSION:$style\n"
+    let at: u64 = 0
+    for link in links {
+        source.push(text[at..link.source.start_byte])
+        source.push("_")
+        at = link.source.end_byte
+    }
+    source.push(text[at..text.len()])
+    std.enc.hex_32(std.hash.blake3(source))
+}
+
+priv fn cached_geometry(path: str, key: str) -> Option<Buffer> needs { std.sys.Fs } {
+    let file = std.sys.Fs.read_regular_bounded_nofollow(path,167772160) ?? return .None
+    let bytes = file.view_of()
+    if bytes.len() < 36 { return .None }
+    let digest = std.hash.Blake3.new()
+    digest.update(key)
+    digest.update(bytes[32..bytes.len()])
+    let sum = digest.finish()
+    for i in 0..32 { if bytes[i] != sum[i] { return .None } }
+    let end = 36 + std.bytes.load_u32_le(bytes,32).to_u64()
+    if end > bytes.len() { return .None }
+    let geo = std.json.decode_bytes<Geometry>(bytes[36..end]) ?? return .None
+    let n = bytes.len()-end
+    if geo.ranges.len() != geo.nodes.len() { return .None }
+    for r in geo.ranges {
+        if r.material >= geo.paints.len() || r.offset > n || r.count > (n-r.offset)/8 { return .None }
+    }
+    let data = std.bytes.Bytes.with_capacity(n)
+    data.push_bytes(bytes[end..bytes.len()])
+    .Some(Buffer { geo:move geo, data:move data })
+}
+
+priv fn store_geometry(path: str, key: str, buf: Buffer) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let header = std.json.encode(buf.geo)
+    let payload = std.bytes.Bytes.new()
+    payload.push_u32_le(header.len().to_u32())
+    payload.push_str(header)
+    let digest = std.hash.Blake3.new()
+    digest.update(key)
+    digest.update(payload.view_of())
+    digest.update(buf.data.view_of())
+    let file = std.bytes.Bytes.with_capacity(32+payload.len()+buf.data.len())
+    file.push_bytes(digest.finish())
+    file.push_bytes(payload.view_of())
+    file.push_bytes(buf.data.view_of())
+    // A racing exporter may already have published this key. Never replace a file.
+    save(path,file.view_of()) catch {
+        std.sys.IoError { kind:.Exists,.. } => return,
+        _ => ?,
+    }
+}

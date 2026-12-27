@@ -1,0 +1,124 @@
+namespace bone
+
+priv struct BakeResult { cloth: Cloth, baked: bool }
+
+priv fn bake_key(files: Vec<RecipeFile>, opts: BakeOptions) -> str needs { std.sys.Fs } fails { Invalid } {
+    let binary = std.sys.Fs.read_regular_bounded(opts.generator, 67108864) catch {
+        std.sys.IoError { kind, .. } => fail Invalid { code: "E_GENERATOR", message: "cannot read --csfiber: ${kind.message()}" },
+    }
+    let digest = std.enc.hex_32(std.hash.blake3(binary))
+    let inputs = "fiber/1:${opts.profile}:${opts.pixels}:$digest"
+    for file in files {
+        inputs.push(":${file.name.len()}:${file.name}:${revision(file.text)}")
+    }
+    "fiber-${std.enc.hex_32(std.hash.blake3(inputs))}"
+}
+
+priv fn run_bake(folder: str, opts: BakeOptions) needs { std.sys.Process } fails { Invalid } {
+    let cmd = std.sys.command(opts.generator)
+    cmd.cwd = folder.clone()
+    cmd.env = .Some([])
+    cmd.args = ["bake", "input/recipe.fiber", "package", "${opts.pixels}", "--profile", "standard"]
+    cmd.timeout_ns = 120000000000
+    let output = std.sys.run_bytes(cmd, 65536) catch {
+        std.sys.IoError { kind, .. } => fail Invalid { code: "E_GENERATOR", message: "cannot run csfiber: ${kind.message()}" },
+    }
+    if output.timed_out || output.truncated || !(output.status is .Code(0)) {
+        let reason = if output.timed_out { "timeout" } else if output.truncated { "output limit" } else {
+            match output.status {
+                .Code(n) => "exit $n",
+                .Signal(n) => "signal $n",
+                .Unknown => "cancelled",
+            }
+        }
+        let message = std.json.Cursor.new(output.stderr).field("message").as_str() catch { std.json.Bad { .. } => "no Fiber diagnostic" }
+        let detail = if message.is_empty() || message.len() > 2048 { "" } else { ": $message" }
+        fail Invalid { code: "E_BAKE", message: "csfiber bake failed ($reason)$detail" }
+    }
+}
+
+priv fn baked_cloth(opts: BakeOptions, folder: str) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let cloth = read_cloth(opts.cache, "$folder/package/manifest.json")?
+    if cloth.pixels != opts.pixels {
+        fail Invalid { code: "E_BAKE", message: "expected ${opts.pixels} px, found ${cloth.pixels} px" }
+    }
+    cloth
+}
+
+priv fn bake_folder(pointer: str, key: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(pointer, 32)?
+    let token = data.to_str() ?? ""
+    let number = std.num.parse_u64(token) ?? 0
+    if token != "$number" { fail Invalid { code: "E_CACHE", message: "invalid bake pointer; use a fresh --cache" } }
+    "$key-$token"
+}
+
+priv fn bake_snapshot(files: Vec<RecipeFile>, opts: BakeOptions) -> BakeResult
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid, std.sys.IoError } {
+    if opts.generator.is_empty() || opts.cache.is_empty() {
+        fail Invalid { code: "E_BAKE_REQUIRED", message: "a .fiber recipe requires --cache DIR and --csfiber ABS" }
+    }
+    if !std.path.is_abs(opts.generator) || !std.path.is_abs(opts.cache) || opts.profile != "standard" || opts.pixels < 256 || opts.pixels > 2048 {
+        fail Invalid { code: "E_BAKE", message: "expected absolute paths, standard profile and 256..2048 px" }
+    }
+    let key = bake_key(files, opts)?
+    let pointer = std.path.join(opts.cache, "$key.ready")
+    let exists = std.sys.Fs.exists(pointer)?
+    if exists {
+        let cached = bake_folder(pointer, key)?
+        // Re-open even on hits. Missing or damaged package bytes need a fresh bake.
+        if (try baked_cloth(opts, cached)) is .Ok(cloth) {
+            return BakeResult { cloth, baked: false }
+        }
+    }
+    if !opts.generate {
+        fail Invalid { code: "E_BAKE_REQUIRED", message: "no valid cached bake; export with --cache and --csfiber first" }
+    }
+
+    let (_, seed) = std.sys.Fs.temp_seed(key)
+    let folder = "$key-$seed"
+    let job = std.path.join(opts.cache, folder)
+    std.sys.Fs.create_dir_mode(job, 0o700)?
+    errdefer {
+        std.sys.Fs.remove_tree(job) catch {
+            std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("could not remove incomplete bake: $path"),
+        }
+    }
+    for file in files {
+        let path = std.path.join("$job/input", file.name)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? job)?
+        save(path, file.text)?
+    }
+    run_bake(job, opts)?
+    let cloth = baked_cloth(opts, folder)?
+    if bake_key(files, opts)? != key { fail Invalid { code: "E_GENERATOR", message: "csfiber changed during bake" } }
+    if std.tasks.scope_cancelled() { fail Invalid { code: "E_BAKE", message: "bake cancelled" } }
+    // Publish only after a successful exit and full package validation. No
+    // in-place edits to a previous package, even when repairing a stale entry.
+    if exists { std.sys.Fs.write_atomic(pointer, "$seed")? }
+    else {
+        save(pointer, "$seed") catch {
+            std.sys.IoError { kind: .Exists, .. } => {
+                // Another exporter published first. Use its validated package,
+                // but count the bake we ran and discard our unpublished copy.
+                let winner = bake_folder(pointer, key)?
+                let published = baked_cloth(opts, winner) ?? fail Invalid { code: "E_CACHE", message: "invalid concurrent bake; retry export" }
+                std.sys.Fs.remove_tree(job)?
+                return BakeResult { cloth: move published, baked: true }
+            },
+            _ => ?,
+        }
+    }
+    BakeResult { cloth, baked: true }
+}
+
+priv fn resolve_recipe(root: str, relative: str, opts: BakeOptions) -> BakeResult
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid } {
+    try {
+        let files = recipe_snapshot(root, relative)?
+        bake_snapshot(files, opts)?
+    } catch {
+        Invalid { code, message, detail } => fail Invalid { code, message: "$message; alternatively bind a finished manifest.json", detail },
+        std.sys.IoError { kind, path } => fail Invalid { code: "E_CACHE", message: "$path: ${kind.message()}; alternatively bind a finished manifest.json" },
+    }
+}

@@ -2,5 +2,6 @@ Package {
     name: "bone"
     toolchain: "0.0.22"
     entry: "bone.main"
-    caps: [.Fs, .Env, .Stdio]
+    caps: [.Fs, .Env, .Stdio, .Process]
+    ffi: Ffi {}
 }

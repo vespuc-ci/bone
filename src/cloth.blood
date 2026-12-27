@@ -1,0 +1,121 @@
+namespace bone
+
+priv struct Cloth {
+    color: std.bytes.Bytes, normal: std.bytes.Bytes, orm: std.bytes.Bytes,
+    repeat_mm: f64, pixels: u64, version: str
+}
+
+// Recipe and source references are provenance, not inputs to a finished bake.
+@derive(std.Json)
+priv struct ClothManifest {
+    schema: str, baked: bool, profile: str, version: str, pixels: u64, tile_mm: f64,
+    albedo: str, normal: str, decode: str, height_scale_mm: f64, layers: Vec<ClothLayer>
+}
+
+@derive(std.Json)
+priv struct ClothLayer {
+    role: str, purpose: str, file: str, pixels: u64, repeat_mm: f64, bits: u64,
+    color_space: str, compose: str, scale: f64, bias: f64
+}
+
+priv fn cloth_error(field: str, message: str) -> Invalid {
+    Invalid { code:"E_CLOTH", message:"$field: $message", detail:.Some(Diagnostic { line:0, channel:field.clone() }) }
+}
+
+priv fn cloth_file(root: str, path: str, limit: u64, field: str) -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    local_file(root,path,limit) catch {
+        Invalid { code,message,.. } => fail Invalid {
+            code, message:"$field ($path): $message", detail:.Some(Diagnostic { line:0, channel:field.clone() })
+        }
+    }
+}
+
+priv fn check_cloth_layer(m: ClothManifest, layer: ClothLayer, field: str) fails { Invalid } {
+    let compose = match layer.purpose {
+        "normal" => "tangent_opengl_y_plus",
+        "height_mm" => "alternative_to_normal",
+        "local_occlusion" => "optional_separate",
+        "anisotropy" => "absolute_positive_v_negative_u",
+        _ => "set",
+    }
+    let space = if layer.purpose == "base_color" { "sRGB" } else { "linear" }
+    let bits: u64 = if layer.purpose == "height_mm" { 16 } else { 8 }
+    // The signed anisotropy axis is encoded as (byte - 128) / 127.
+    let scale = match layer.purpose {
+        "height_mm" => m.height_scale_mm,
+        "anisotropy" => 255.0/127.0,
+        _ => 1.0,
+    }
+    let bias = if layer.purpose == "anisotropy" { -128.0/127.0 } else { 0.0 }
+    if layer.role != "weave" { fail cloth_error("${field}.role","expected weave") }
+    if layer.pixels != m.pixels { fail cloth_error("${field}.pixels","expected ${m.pixels}") }
+    if layer.repeat_mm != m.tile_mm { fail cloth_error("${field}.repeat_mm","expected ${m.tile_mm} mm") }
+    if layer.color_space != space { fail cloth_error("${field}.color_space","expected $space") }
+    if layer.bits != bits { fail cloth_error("${field}.bits","expected $bits") }
+    if layer.compose != compose { fail cloth_error("${field}.compose","expected $compose") }
+    if layer.scale != scale { fail cloth_error("${field}.scale","expected $scale") }
+    if layer.bias != bias { fail cloth_error("${field}.bias","expected $bias") }
+    if !safe_relative(layer.file) { fail cloth_error("${field}.file","expected a relative map path without '..'") }
+}
+
+priv fn check_cloth_manifest(m: ClothManifest) fails { Invalid } {
+    if m.schema != "fiber/1" { fail cloth_error("schema","expected a fiber/1 cloth bake") }
+    if !m.baked { fail cloth_error("baked","provide a finished bake, not a plan or preview") }
+    if m.profile != "standard" { fail cloth_error("profile","unsupported '${m.profile}'; bake with --profile standard") }
+    if m.version.trim().is_empty() { fail cloth_error("version","expected a Fiber version") }
+    if m.pixels < 256 || m.pixels > 2048 { fail cloth_error("pixels","expected 256..2048") }
+    if !(m.tile_mm >= 1.0 && m.tile_mm <= 2000.0) { fail cloth_error("tile_mm","expected a Fiber repeat of 1..2000 mm") }
+    if m.albedo != "sRGB" { fail cloth_error("albedo","expected sRGB") }
+    if m.normal != "OpenGL +Y, full height" { fail cloth_error("normal","expected OpenGL +Y, full height") }
+    if m.decode != "linear_sample * scale + bias" { fail cloth_error("decode","expected linear_sample * scale + bias") }
+    if !std.f64.is_finite(m.height_scale_mm) || m.height_scale_mm <= 0.0 {
+        fail cloth_error("height_scale_mm","expected a positive height scale")
+    }
+    let required: Vec<str> = ["base_color","normal","height_mm","roughness","metallic","local_occlusion","sheen_weight","anisotropy"]
+    let purposes: Set<str> = Set.new()
+    let files: Set<str> = Set.new()
+    for i in 0..m.layers.len() {
+        let layer = m.layers[i]
+        let field = "layers[$i]"
+        if !required.contains(layer.purpose) { fail cloth_error("${field}.purpose","unsupported Standard channel '${layer.purpose}'") }
+        if !purposes.insert(layer.purpose.clone()) { fail cloth_error("${field}.purpose","duplicate ${layer.purpose}") }
+        check_cloth_layer(m,layer,field)?
+        if !files.insert(std.path.normalize(layer.file)) { fail cloth_error("${field}.file","duplicate map ${layer.file}") }
+    }
+    for purpose in required {
+        if !purposes.contains(purpose) { fail cloth_error("layers","missing Standard map '$purpose'") }
+    }
+}
+
+priv fn read_cloth(root: str, relative: str) -> Cloth needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let data = cloth_file(root,relative,64*1024,"manifest")?
+    let m = std.json.decode_bytes<ClothManifest>(data.view_of()) catch {
+        std.json.Bad { at,field,expected,.. } => {
+            // Proofs lack the rest of the bake fields. Diagnose the input, not a missing map.
+            let schema = std.json.Cursor.new(data.view_of()).str_or("schema","") ?? ""
+            if schema == "fiber/proof/1" { fail cloth_error("schema","provide a finished Standard bake, not a preview") }
+            fail cloth_error(field ?? "manifest","expected $expected at byte $at; provide a finished Standard bake")
+        }
+    }
+    check_cloth_manifest(m)?
+    let dir = std.path.parent(relative) ?? ""
+    let n = m.pixels
+    let color = std.bytes.Bytes.new()
+    let normal = std.bytes.Bytes.new()
+    let orm: Vec<u8> = Vec.filled(n*(3*n+1),0)
+    for i in 0..m.layers.len() {
+        let layer = m.layers[i]
+        let field = "layers[$i].file"
+        let image = cloth_file(root,std.path.join(dir,layer.file),16*1024*1024,field)?
+        let rows = cloth_rows(image.view_of(),n,layer,field)?
+        match layer.purpose {
+            "base_color" => color = move image,
+            "normal" => normal = move image,
+            "local_occlusion" => pack_channel(mut orm,rows,n,0),
+            "roughness" => pack_channel(mut orm,rows,n,1),
+            "metallic" => pack_channel(mut orm,rows,n,2),
+            _ => (),
+        }
+    }
+    Cloth { color:move color, normal:move normal, orm:png(n,orm.view_of()), repeat_mm:m.tile_mm, pixels:n, version:move m.version }
+}

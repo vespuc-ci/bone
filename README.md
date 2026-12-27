@@ -41,7 +41,8 @@ Compare the two GLBs. The sample starts at 228 mm, so the hinge and shade rise 7
 ## Choose your next step
 
 - **Write a model:** `./out/csbone rules cylinder rotate` returns the syntax and prerequisites for those operations.
+- **Change the upholstery:** [bind a local material](MODELING.md#replace-the-upholstery) to both cushions without changing the piping.
 - **Trace a dimension:** `./out/csbone context examples/lamp.bone C param:rise` shows what depends on `rise`.
-- **Validate without exporting:** `./out/csbone check examples/lamp.bone C`. Read JSON on stdout on success. On failure, use `code` from stderr. Exit 1 means a file error; exit 2 means invalid input or geometry.
+- **Validate without exporting:** `./out/csbone check examples/lamp.bone C`. Read JSON on stdout on success. On failure, use `code` from stderr. Exit 1 means Bone couldn't read the model or write the requested output. Exit 2 means invalid input or geometry, a missing or invalid material reference, or a bake or cache failure.
 
 [Modeling guide](MODELING.md) · [Examples](examples/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

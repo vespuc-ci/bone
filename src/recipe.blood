@@ -1,0 +1,89 @@
+namespace bone
+
+// Names here are relative to the staged input directory, never command arguments.
+priv struct RecipeFile { name: str, text: str }
+
+priv fn recipe_error(field: str, message: str) -> Invalid {
+    Invalid { code: "E_RECIPE", message: message.clone(), detail: .Some(Diagnostic { line: 0, channel: field.clone() }) }
+}
+
+// Fiber validates values. Only admit its known non-file cloth fields here, so a
+// future file-valued setting cannot silently bypass snapshotting.
+priv fn cloth_setting(key: str) -> bool {
+    match key {
+        "weave" | "seed" | "threads" | "weft_threads" | "weft_diameter_mm" |
+        "warp_turns" | "weft_turns" | "warp_plies" | "weft_plies" | "twist" |
+        "flattening" | "crimp" | "melange" | "loopiness" | "loop_yarn" |
+        "loop_size_mm" | "loop_height_mm" | "loop_variation" | "loop_curl" |
+        "loop_clustering" | "tile_mm" | "diameter_mm" | "variation" |
+        "width_variation" | "drift" | "slub" | "fiber_density" | "fiber_length_mm" |
+        "fiber_width_mm" | "fiber_alignment" | "fiber_tone" | "fuzz" | "yarn_tone" |
+        "field_tone" | "sheen" | "compression" | "polish" | "anisotropy" |
+        "warp" | "weft" | "warp_groups" | "weft_groups" | "print" | "ink" |
+        "repeats" | "softness" | "irregularity" | "fuzziness" | "coarseness" |
+        "contrast" | "color" | "group" | "color_mode" => true,
+        _ => false,
+    }
+}
+
+priv fn recipe_text(root: str, path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let data = local_file(root, path, 65536)?
+    let text = data.to_str() catch { std.Malformed { .. } => fail recipe_error(path, "expected UTF-8") }
+    if text.contains("\0") { fail recipe_error(path, "NUL in Fiber input") }
+    text
+}
+
+// A single recipe may name a preset and that preset one parent. Each of the
+// three files may refer to a palette relative to its own directory.
+priv fn recipe_snapshot(root: str, relative: str) -> Vec<RecipeFile> needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    if !safe_relative(relative) || !relative.ends_with(".fiber") {
+        fail recipe_error("recipe", "expected a local .fiber file")
+    }
+    let base = std.path.parent(relative) ?? ""
+    let files: Vec<RecipeFile> = []
+    let name = "recipe.fiber"
+    let path = relative.clone()
+    for depth in 0..3 {
+        let text = recipe_text(root, path)?
+        let dir = std.path.parent(name) ?? ""
+        let next = ""
+        let seen: Set<str> = Set.new()
+        for raw in text.split("\n") {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("#") { continue }
+            let pair = line.split("=")
+            if pair.len() != 2 || pair[1].trim().is_empty() {
+                fail recipe_error(path, "expected key = value in a single cloth recipe, not a collection")
+            }
+            let key = pair[0].trim()
+            if !seen.insert(key.clone()) { fail recipe_error(key, "duplicate Fiber field: $key") }
+            if cloth_setting(key) { continue }
+            let value = pair[1].trim()
+            if key == "palette" {
+                if !safe_relative(value) || !value.ends_with(".palette") {
+                    fail recipe_error(key, "expected a relative .palette file")
+                }
+                let palette = std.path.join(dir, value)
+                let known = false
+                for file in files { if file.name == palette { known = true } }
+                if !known {
+                    let colors = recipe_text(root, std.path.join(base, palette))?
+                    files.push(RecipeFile { name: palette, text: colors })
+                }
+            } else if (depth == 0 && key == "preset") || (depth == 1 && key == "extends") {
+                let builtins: Vec<str> = ["linen", "cotton", "denim", "canvas", "wool", "satin"]
+                if builtins.contains(value) { continue }
+                if !safe_relative(value) || !value.ends_with(".preset") {
+                    fail recipe_error(key, "expected a built-in or relative .preset file")
+                }
+                next = std.path.join(dir, value)
+            } else { fail recipe_error(key, "unsupported Fiber field here: $key") }
+        }
+        if seen.len() == 0 { fail recipe_error(path, "empty Fiber input") }
+        files.push(RecipeFile { name, text })
+        if next.is_empty() { break }
+        name = next
+        path = std.path.join(base, name)
+    }
+    files
+}
