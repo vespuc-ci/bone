@@ -1,0 +1,10 @@
+# Caller supplies rubber, brass and enamel paints. Origin is the floor.
+component glide radius = cylinder radius,6mm,1mm
+member ferrule brass = revolve 13mm:0mm,15mm:2mm,15mm:20mm,14mm:22mm | at 0mm,6mm,0mm
+
+component support rise pad = frame
+socket top = 0mm,rise,0mm
+member foot rubber = glide pad
+# Straight lower land for a crossbar; only the taper above it grows.
+member shaft enamel = revolve 14mm:0mm,14mm:102mm,19mm:rise-60mm,19mm:rise-36mm | at 0mm,28mm,0mm
+member flange brass = cylinder 25mm,8mm,1mm | at 0mm,rise-8mm,0mm

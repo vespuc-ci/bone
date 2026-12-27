@@ -70,7 +70,7 @@ priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { 
 
 // A limit alone is not a repair: another range or a dependent shape can
 // reject it. Replay the complete request with one replacement, without I/O.
-priv fn correction(text: str, style: str, edits: Vec<Edit>, preset: Option<str>, d: Diagnostic) -> str {
+priv fn correction(libraries: Libraries, text: str, style: str, edits: Vec<Edit>, preset: Option<str>, d: Diagnostic) -> str {
     let .Some(bounds) = d.bounds else { return "" }
     let .Some(actual) = d.actual else { return "" }
     if !d.definition_id.starts_with("control:") && !d.definition_id.starts_with("style:") { return "" }
@@ -83,9 +83,23 @@ priv fn correction(text: str, style: str, edits: Vec<Edit>, preset: Option<str>,
     if retry.len() >= MAX_TARGETS { return "" }
     let replacement = "$value$unit"
     retry.push(Edit { definition_id:d.definition_id.clone(),value:replacement.clone() })
-    let (candidate,_) = edit_fields(text,style,retry,preset) catch { Invalid { .. } => return "" }
-    let _ = document(candidate,style,false) catch { Invalid { .. } => return "" }
+    let (candidate,_) = edit_fields(libraries,text,style,retry,preset) catch { Invalid { .. } => return "" }
+    let _ = document(libraries,candidate,style,false) catch { Invalid { .. } => return "" }
     move replacement
+}
+
+priv fn project_revision(libraries: Libraries, source: str) -> str {
+    if libraries.digest.is_empty() { return revision(source) }
+    revision("bone-project:${libraries.digest}:${revision(source)}")
+}
+
+// A fresh output path must not silently rebind the same import to another recipe.
+priv fn check_destination(libraries: Libraries, path: str, next: str) needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    if libraries.digest.is_empty() { return }
+    let target = load_libraries(path,next)?
+    if target.digest != libraries.digest {
+        fail Invalid { code:"E_REVISION",message:"library changed; copy the same dependencies beside the output and inspect again" }
+    }
 }
 
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Invalid, std.Malformed, std.sys.IoError } {
@@ -118,22 +132,24 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     }
     let source = std.sys.Fs.read_regular_bounded(args[1], DOCUMENT_LIMIT)?
     let text = source.to_str()?
+    let libraries = load_libraries(args[1],text)?
     if args[0] == "select" {
-        let report = selection(text,args[2],args.get_cloned(3))?
+        let report = selection(libraries,text,args[2],args.get_cloned(3))?
         std.sys.Stdio.write_out("$report\n")?
         return
     }
     if args[0] == "model" {
-        if revision(text) != args[3] { fail Invalid { code:"E_REVISION",message:"source changed; select again" } }
+        if project_revision(libraries,text) != args[3] { fail Invalid { code:"E_REVISION",message:"source changed; select again" } }
         let request = ModelChange { op:args[4].clone(),target:args[5].clone(),value:args[6].clone(),locks:args[7].clone() }
-        let next = model_source(text,args[2],request)?
+        let next = model_source(libraries,text,args[2],request)?
+        check_destination(libraries,args[8],next)?
         save(args[8],next)?
-        let report = EditReport { schema_version:1,style:args[2].clone(),definition_id:args[5].clone(),source_revision:args[3].clone(),revision:revision(next),bytes_written:next.len() }
+        let report = EditReport { schema_version:1,style:args[2].clone(),definition_id:args[5].clone(),source_revision:args[3].clone(),revision:project_revision(libraries,next),bytes_written:next.len() }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }
     if edit {
-        if revision(text) != args[3] {
+        if project_revision(libraries,text) != args[3] {
             fail Invalid { code:"E_REVISION", message:"source changed; inspect it again" }
         }
         let edits: Vec<Edit> = []
@@ -146,52 +162,53 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         }
         let (next,ids) = if args[0] == "bind" {
             let bound: Vec<str> = [args[4].clone()]
-            (bound_source(text,args[2],edits[0])?,move bound)
+            (bound_source(libraries,text,args[2],edits[0])?,move bound)
         } else {
-            edit_fields(text,args[2],edits,preset)?
+            edit_fields(libraries,text,args[2],edits,preset)?
         }
         if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" } }
         // Validate the entire candidate after releasing the original meshes.
-        let _ = document(next,args[2],false) catch {
+        let _ = document(libraries,next,args[2],false) catch {
             Invalid { code,message,detail } => {
                 if code == "E_RANGE" && detail is .Some(original) {
                     let d = original.clone()
-                    d.correction = correction(text,args[2],edits,preset,original)
+                    d.correction = correction(libraries,text,args[2],edits,preset,original)
                     fail Invalid { code,message,detail:.Some(move d) }
                 }
                 fail Invalid { code,message,detail }
             },
         }
+        check_destination(libraries,args[output],next)?
         save(args[output],next)?
         let report = EditReport {
             schema_version:1, style:args[2].clone(), definition_id:if ids.len() == 1 { ids[0].clone() } else { "" },
             definition_ids:if ids.len() == 1 { [] } else { move ids },
-            source_revision:args[3].clone(), revision:revision(next), bytes_written:next.len()
+            source_revision:args[3].clone(), revision:project_revision(libraries,next), bytes_written:next.len()
         }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }
     if write || args[0] == "check" {
-        assemble(args,text,write) catch {
+        assemble(libraries,args,text,write) catch {
             Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
             _ => ?,
         }
         return
     }
-    let d = document(text,args[2],inspect || context) catch {
+    let d = document(libraries,text,args[2],inspect || context) catch {
         Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
     }
     if args[0] == "bindings" {
-        let report = bindings_json(d,args[2],revision(text),args.get_cloned(3))?
+        let report = bindings_json(d,args[2],project_revision(libraries,text),args.get_cloned(3))?
         std.sys.Stdio.write_out("$report\n")?
         return
     }
     if context {
-        let report = context_json(d,args[2],revision(text),args.slice(3,args.len()))?
+        let report = context_json(d,args[2],project_revision(libraries,text),args.slice(3,args.len()))?
         std.sys.Stdio.write_out("$report\n")?
         return
     }
-    let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields, presets:move d.presets }
+    let report = Inspection { schema_version:1, style:args[2].clone(), revision:project_revision(libraries,text), fields:move d.fields, presets:move d.presets }
     std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
 }
 

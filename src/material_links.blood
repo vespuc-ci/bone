@@ -87,8 +87,8 @@ priv fn material_links(text: str) -> Vec<MaterialLink> fails { Invalid } {
     links
 }
 
-priv fn bound_source(text: str, style: str, edit: Edit) -> str fails { Invalid } {
-    let d = document(text,style,false)?
+priv fn bound_source(libraries: Libraries, text: str, style: str, edit: Edit) -> str fails { Invalid } {
+    let d = document(libraries,text,style,false)?
     let id = edit.definition_id
     if !id.starts_with("paint:") || !active_paint(d,id[6..id.len()]) {
         fail Invalid { code:"E_SLOT", message:"choose a paint:NAME from bindings" }

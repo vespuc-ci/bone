@@ -1,0 +1,50 @@
+namespace bone
+
+priv struct Libraries {
+    files: Map<str,str> = Map.new(), digest: str = ""
+}
+
+priv fn import_path(parent: str, row: str, line: u64) -> str fails { Invalid } {
+    let kv = row.split("=")
+    if kv.len() != 2 || kv[0].trim() != "import" { fail problem(line,"$parent: expected import = path.bone") }
+    let path = kv[1].trim()
+    if !safe_relative(path) || !path.ends_with(".bone") {
+        fail problem(line,"$parent: expected a relative .bone path, got '$path'")
+    }
+    std.path.normalize(std.path.join(std.path.parent(parent) ?? ".",path))
+}
+
+priv fn scan_imports(mut libs: Libraries, root: str, mut stack: Vec<str>, text: str, mut remaining: u64) needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let parent = stack[stack.len()-1].clone()
+    let line: u64 = 0
+    for raw in text.lines() {
+        line += 1
+        let row = raw.trim()
+        if !row.starts_with("import") { continue }
+        let path = import_path(parent,row,line)?
+        if stack.contains(path) { fail problem(line,"import cycle: ${std.text.join(stack," -> ")} -> $path") }
+        if libs.files.contains(path) { continue }
+        if libs.files.len() >= 32 { fail problem(line,"$parent: import at most 32 files; cannot load $path") }
+        let bytes = local_file(root,path,remaining) catch {
+            Invalid { message,.. } => fail problem(line,"$parent: $message")
+        }
+        let body = bytes.to_str() ?? fail problem(line,"$path: expected UTF-8")
+        remaining -= body.len()
+        libs.files.insert(path.clone(),body.clone())
+        libs.digest.push("${revision(path)}${revision(body)}")
+        stack.push(path.clone())
+        scan_imports(mut libs,root,mut stack,body,mut remaining)?
+        let _ = stack.pop() ?? ""
+    }
+}
+
+priv fn load_libraries(path: str, text: str) -> Libraries needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let libs = Libraries {}
+    let stack: Vec<str> = [std.path.file_name(path) ?? ""]
+    let remaining = DOCUMENT_LIMIT
+    let root = std.path.parent(path) ?? "."
+    if root.is_empty() { root = "." }
+    scan_imports(mut libs,root,mut stack,text,mut remaining)?
+    if !libs.digest.is_empty() { libs.digest = revision(libs.digest) }
+    libs
+}

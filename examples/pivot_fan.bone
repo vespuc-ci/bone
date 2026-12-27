@@ -1,0 +1,54 @@
+model PivotFan
+paint enamel = 0.045,0.22,0.23,0.3,0.31
+paint rubber = 0.016,0.021,0.024,0,0.74
+paint wire = 0.35,0.44,0.45,0.86,0.32
+paint copper = 0.79,0.34,0.105,0.72,0.29
+paint ivory = 0.84,0.76,0.55,0.09,0.39
+control tilt = -12deg
+range tilt = -30deg,20deg
+control quiet = 0
+range quiet = 0,1
+preset breeze = quiet:1
+preset level = tilt:0deg
+
+# Fixed pedestal and fork. Both trunnions share the X axis of pivot.
+part base rubber = cylinder 106mm,5mm,1mm
+part plinth enamel = revolve 106mm:0mm,108mm:3mm,106mm:9mm,99mm:13mm,54mm:17mm,30mm:21mm,22mm:30mm | follow base.end
+part stand enamel = frame | follow plinth.end
+part stem wire = cylinder 14mm,65mm,1mm | follow stand.start
+part trim copper = cylinder 16mm,3mm,1mm | follow stand.start,0mm,6mm,0mm | linear 2,0mm,7mm,0mm
+part collar copper = cylinder 18mm,12mm,2mm | follow stem.end
+part knob copper = cylinder 13mm,10mm,2mm | follow base.end,0mm,15mm,78mm
+part notch rubber = box 2mm,1mm,8mm,0mm | follow knob.end,0mm,0mm,6mm
+part fork enamel = frame | follow collar.end
+part yoke enamel = sweep 8mm,(0mm,0mm,0mm),(148mm,0mm,0mm),(168mm,36mm,0mm),(168mm,180mm,0mm) | follow fork.start | repeat 2 | rotate 0deg,i*180deg,0deg
+part pin wire = cylinder 9mm,28mm,1mm | follow fork.start,144mm,180mm,0mm | rotate 0deg,0deg,-90deg | mirror x
+part dial copper = cylinder 16mm,11mm,2mm | follow fork.start,172mm,180mm,0mm | rotate 0deg,0deg,-90deg | mirror x
+
+# Local +Y now points down the motor shaft, towards the viewer.
+part pivot enamel = frame | follow fork.start,0mm,180mm,0mm | rotate tilt,0deg,0deg
+part axle wire = frame | follow pivot.start | rotate 90deg,0deg,0deg
+part motor enamel = revolve 22mm:0mm,36mm:6mm,42mm:14mm,42mm:58mm,39mm:62mm | follow axle.start,0mm,-98mm,0mm
+part spindle wire = cylinder 9mm,42mm,0mm | follow motor.end
+part hub copper = revolve 28mm:0mm,30mm:3mm,30mm:25mm,27mm:30mm,12mm:36mm | follow axle.start,0mm,-15mm,0mm
+
+# Two impellers on the same hub; pitch about X precedes the radial array.
+section paddle = 23mm:-9mm,72mm:-20mm,116mm:-43mm,125mm:-39mm,132mm:-18mm,132mm:9mm,123mm:27mm,98mm:35mm,68mm:31mm,23mm:9mm
+section vane = 23mm:-7mm,67mm:-10mm,109mm:-27mm,126mm:-25mm,132mm:-12mm,130mm:9mm,116mm:15mm,78mm:17mm,23mm:7mm
+part blade copper = extrude paddle,3mm | follow axle.start | repeat 3 | rotate 22deg,i*120deg,0deg | when 1-quiet
+part fin ivory = extrude vane,3mm | follow axle.start | repeat 5 | rotate 16deg,i*72deg,0deg | when quiet
+
+# Rolled cage band, two wire grilles and a cap on the front grille.
+section band = 143mm:0mm,146mm:0mm,146mm:66mm,143mm:66mm
+section hoop = 142mm:0mm,148mm:0mm,148mm:5mm,142mm:5mm
+section inner = 72mm:0mm,74mm:0mm,74mm:2mm,72mm:2mm
+section outer = 109mm:0mm,111mm:0mm,111mm:2mm,109mm:2mm
+part guard enamel = revolve band | follow axle.start,0mm,-33mm,0mm
+part bead copper = revolve hoop | follow axle.start,0mm,-38mm,0mm | linear 2,0mm,71mm,0mm
+part inner_ring wire = revolve inner | follow axle.start,0mm,-38mm,0mm | linear 2,0mm,74mm,0mm
+part outer_ring wire = revolve outer | follow axle.start,0mm,-38mm,0mm | linear 2,0mm,74mm,0mm
+part grille wire = frame | follow axle.start,0mm,35mm,0mm | linear 2,0mm,-70mm,0mm
+part spoke wire = sweep 1.2mm,(0mm,0mm,0mm),(120mm,0mm,0mm) | follow grille_0.start,24mm*cos(i*10deg),0mm,-24mm*sin(i*10deg) | repeat 36 | rotate 0deg,i*10deg,0deg
+part rib wire = sweep 1.5mm,(0mm,0mm,0mm),(106mm,0mm,0mm) | follow grille_1.start,38mm*cos(i*15deg),0mm,-38mm*sin(i*15deg) | repeat 24 | rotate 0deg,i*15deg,0deg
+part badge enamel = cylinder 26mm,8mm,2mm | follow axle.start,0mm,32mm,0mm
+part medallion copper = cylinder 18mm,3mm,1mm | follow badge.end

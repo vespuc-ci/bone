@@ -1,0 +1,29 @@
+model PlantRack
+paint rubber = 0.024,0.023,0.021,0,0.8
+paint brass = 0.61,0.32,0.105,0.8,0.32
+paint enamel = 0.06,0.18,0.115,0.25,0.4
+paint cedar walnut_dyed = 0.58,0.32,0.14,0,0.52
+paint clay = 0.58,0.15,0.065,0,0.75
+import = supports.bone
+
+control width = 880mm
+control height = 640mm
+range width = 720mm,1200mm
+range height = 500mm,850mm
+preset balcony = width:1040mm, height:720mm
+derive span = width-100mm
+derive rise_to_rail = height-46mm
+part front enamel = support rise_to_rail,18mm | at -span/2,0mm,145mm | linear 2,span,0mm,0mm
+part rear enamel = support rise_to_rail,18mm | at -span/2,0mm,-145mm | linear 2,span,0mm,0mm
+
+# Top rails rest on the flanges; lower crossbars run between the posts.
+part rail enamel = box 52mm,28mm,350mm,3mm | follow front_0.top,0mm,0mm,-145mm | linear 2,span,0mm,0mm
+part slat cedar = box width,18mm,50mm,3mm | follow rail_0.end,span/2,0mm,-150mm | linear 6,0mm,0mm,60mm
+part brace enamel = box 28mm,24mm,262mm,2mm | at -span/2,100mm,0mm | linear 2,span,0mm,0mm
+part shelf cedar = box width,18mm,48mm,3mm | follow brace_0.end,span/2,0mm,-90mm | linear 4,0mm,0mm,60mm
+
+# Open terracotta pots with a rolled lip and recessed saucers.
+component planter = revolve 67mm:0mm,83mm:120mm,89mm:122mm,89mm:136mm,86mm:139mm,78mm:139mm,60mm:9mm
+part saucer clay = revolve 78mm:0mm,86mm:14mm,81mm:14mm,76mm:5mm | follow slat_0.end,-span/3,0mm,150mm | linear 3,span/3,0mm,0mm
+part pot clay = planter | follow saucer_0.end | linear 3,span/3,0mm,0mm
+part lower_pot clay = planter | follow shelf_0.end,-span/5,0mm,90mm | linear 2,2*span/5,0mm,0mm
