@@ -8,7 +8,7 @@ priv struct Mount { key: str, at: Point, rotation: Point }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Document {
-    picks: Vec<Pick> = [],
+    picks: Vec<Pick> = [], links: Vec<MaterialLink> = [],
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
@@ -811,6 +811,7 @@ priv fn document(source: str, style: str, inspect: bool) -> Document fails { Inv
             continue
         }
         if row.len() > 2048 { fail problem(line,"line too long") }
+        if material_row(row) { continue }
         declaration(mut doc,row,line,start+raw.len()) catch {
             Invalid { code,message,detail } => {
                 // Geometry failures have no line until they reach the declaration.
@@ -831,5 +832,11 @@ priv fn document(source: str, style: str, inspect: bool) -> Document fails { Inv
         }
     }
     if doc.parts.is_empty() { fail problem(line,"model requires at least one part") }
+    doc.links = material_links(source)?
+    for link in doc.links {
+        if !active_paint(doc,link.name) {
+            fail link_error(link,"E_SLOT","choose a used paint from bindings", "paint")
+        }
+    }
     doc
 }

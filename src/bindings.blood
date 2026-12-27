@@ -23,7 +23,8 @@ priv struct PrimitiveUse {
 
 @derive(std.Json)
 priv struct MaterialSlot {
-    id: str, paint: str, material: u64, uses: Vec<PrimitiveUse>
+    id: str, paint: str, material: u64, uses: Vec<PrimitiveUse>,
+    @std.Json(omit_empty) binding: Option<MaterialLink> = .None
 }
 
 @derive(std.Json)
@@ -48,7 +49,9 @@ priv fn bindings_json(doc: Document, style: str, rev: str, target: Option<str>) 
             uses.push(PrimitiveUse { part:doc.parts[j].name.clone(), node:j, mesh:j, primitive:0, charts:move charts })
         }
         if !uses.is_empty() {
-            slots.push(MaterialSlot { id:move id, paint:name.clone(), material:i, uses:move uses })
+            let slot = MaterialSlot { id:move id, paint:name.clone(), material:i, uses:move uses }
+            for link in doc.links { if link.name == name { slot.binding = .Some(link.clone()) } }
+            slots.push(move slot)
         }
     }
     if slots.is_empty() { fail Invalid { code:"E_SLOT", message:"expected an active paint slot ID" } }

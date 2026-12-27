@@ -6,7 +6,9 @@ Email <security@vespuc.ci> with **Bone** in the subject line. Do not post vulner
 
 ## Scope
 
-This policy covers the `csbone` CLI and its handling of `.bone` documents in this repository, currently version `0.6.0-dev.4a`. `csbone` reads a local document (64 KiB limit), validates it, and writes a GLB to a new path you choose; it makes no network connections and never overwrites an existing output file. Validation is not a sandbox: `check` audits specific geometry properties and does not search for every possible defect, so treat untrusted documents with the same care as any untrusted input file.
+This policy covers the `csbone` CLI and its handling of `.bone` documents in this repository, including local material references. `csbone` reads a local document (64 KiB limit), validates it, and writes a GLB to a new path you choose; it makes no network connections and never overwrites an existing output file. Validation is not a sandbox: `check` audits specific geometry properties and does not search for every possible defect, so treat untrusted documents with the same care as any untrusted input file.
+
+Material paths, including resolved symlink targets, must stay inside the model directory. Use a dedicated project directory with no sensitive files. Never accept a cache or executable from an untrusted project. Only pass `--csfiber` with an absolute path to a trusted local executable; it runs with your permissions. Provide your own private `--cache` directory outside the project. Neither option comes from the document. Finished packages and built-in paints need no subprocess.
 
 ## What to include
 

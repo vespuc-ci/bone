@@ -15,6 +15,7 @@ priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
         "range" => (["param"], "range name = min, max. Both inclusive bounds must match the value's kind. All ranges must hold."),
         "anchor" => ([], "anchor name = x, y, z. Three lengths; use name as a point or name.x, name.y, name.z as lengths."),
         "paint" => ([], "paint name [texture] = r,g,b[,metallic,roughness]. Linear 0..1; defaults 0,0.5. Texture: plain (default), weave, walnut, weave_dyed or walnut_dyed."),
+        "material" => (["paint"], "material name = cloth/manifest.json or material name = cloth/linen.fiber. Overrides one active paint:name, all its parts, no prior tint. Paths relative to model directory; stay inside it. Standard weave only. Check never bakes; export a recipe with --cache DIR --csfiber ABSOLUTE_PATH [--size 512]."),
         "part" => (["paint"], "part name paint = shape args. Prefix each placement with |. Part names may join identifiers with dots. name.start and name.end are transformed section centers. Up to 512 parts."),
         "component" => (["part"], "component name [args...] = built-in shape. No placement or nesting. Invoke as part id paint = name [values separated by commas]."),
         "member" => (["component"], "Directly after component: member key paint = built-in shape [| at x,y,z] [| rotate x,y,z]. Creates id.key per root. Local lengths from root start and XYZ angles default to zero. No nesting."),

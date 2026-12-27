@@ -23,7 +23,10 @@ priv struct Invalid {
 }
 
 @derive(std.Json)
-priv struct AssemblyReport { style: str, parts: Vec<str>, triangles: u64, bytes_written: u64 }
+priv struct AssemblyReport {
+    style: str, parts: Vec<str>, triangles: u64, bytes_written: u64,
+    geometry_builds: u64, material_bakes: u64, @std.Json(omit_empty) materials: Vec<SurfaceReport>
+}
 
 @derive(std.Json)
 priv struct Inspection { schema_version: u64, style: str, revision: str, fields: Vec<Field> }
@@ -38,7 +41,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone check MODEL A|C\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone check MODEL A|C [OPTIONS]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone rules TOPIC...\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nOPTIONS: [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -59,7 +62,7 @@ priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { 
     std.sys.Fs.link_os(temp, std.path.OsPath.from_str(path))?
 }
 
-priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.Malformed, std.sys.IoError } {
+priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Invalid, std.Malformed, std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("csbone $VERSION\n")?; return }
     if args.is_empty() || (args.len() == 1 && args[0] == "--help") { std.sys.Stdio.write_out(USAGE)?; return }
     if args[0] == "rules" {
@@ -69,15 +72,16 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     }
     let write = args[0] == "export"
     let inspect = args[0] == "inspect"
-    let edit = args[0] == "edit"
+    let edit = args[0] == "edit" || args[0] == "bind"
     let context = args[0] == "context"
     let valid = match args[0] {
         "select" => args.len() == 3 || args.len() == 4,
         "model" => args.len() == 9,
-        "check" | "inspect" => args.len() == 3,
+        "check" => args.len() >= 3,
+        "inspect" => args.len() == 3,
         "bindings" => args.len() == 3 || args.len() == 4,
-        "export" => args.len() == 4,
-        "edit" => args.len() == 7,
+        "export" => args.len() >= 4,
+        "edit" | "bind" => args.len() == 7,
         "context" => args.len() >= 4 && args.len()-3 <= MAX_TARGETS,
         _ => false,
     }
@@ -105,7 +109,8 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
             fail Invalid { code:"E_REVISION", message:"source changed; inspect it again" }
         }
         let request = Edit { definition_id:args[4].clone(), value:args[5].clone() }
-        let next = edited_source(text,args[2],request)?
+        let next = if args[0] == "bind" { bound_source(text,args[2],request)? } else { edited_source(text,args[2],request)? }
+        if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_DOCUMENT", message:"edited document exceeds $DOCUMENT_LIMIT bytes" } }
         // Validate the entire candidate after releasing the original meshes.
         let _ = document(next,args[2],false)?
         save(args[6],next)?
@@ -114,6 +119,13 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
             source_revision:args[3].clone(), revision:revision(next), bytes_written:next.len()
         }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
+    if write || args[0] == "check" {
+        assemble(args,text,write) catch {
+            Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
+            _ => ?,
+        }
         return
     }
     let d = document(text,args[2],inspect || context) catch {
@@ -129,29 +141,12 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         std.sys.Stdio.write_out("$report\n")?
         return
     }
-    if inspect {
-        let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields }
-        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
-        return
-    }
-    let names: Vec<str> = []
-    let triangles: u64 = 0
-    for item in d.parts {
-        names.push(item.name.clone())
-        triangles += item.mesh.indices.len()/3
-    }
-    let bytes: u64 = 0
-    if write {
-        let data = painted_glb(d.parts,d.paints,d.simple)
-        save(args[3], data)?
-        bytes = data.len()
-    }
-    let report = AssemblyReport { style:args[2].clone(),parts:move names,triangles,bytes_written:bytes }
+    let report = Inspection { schema_version:1, style:args[2].clone(), revision:revision(text), fields:move d.fields }
     std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         execute(std.os.args()) catch {
             Invalid { code,message,detail } => { std.sys.Stdio.eprintln(std.json.encode(Invalid { code,message,detail })); return 2 },
             std.Malformed { .. } => { std.sys.Stdio.eprintln(std.json.encode(Invalid { code: "E_UTF8", message: "expected UTF-8" })); return 2 },

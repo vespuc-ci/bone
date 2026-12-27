@@ -1,0 +1,81 @@
+namespace bone
+
+// Fiber emits a non-interlaced IHDR, IDAT stream and IEND. Reject extra
+// chunks so embedded RGB bytes cannot carry conflicting colour metadata.
+priv fn cloth_rows(raw: [u8], n: u64, layer: ClothLayer, field: str) -> Vec<u8> fails { Invalid } {
+    let name = "${layer.file} (${layer.purpose})"
+    if raw.len() < 33 || std.bytes.load_u32_be(raw,0) != 0x89504e47 || std.bytes.load_u32_be(raw,4) != 0x0d0a1a0a {
+        fail cloth_error(field,"$name: expected PNG")
+    }
+    let rgb = layer.purpose == "base_color" || layer.purpose == "normal"
+    let kind: u8 = if rgb { 2 } else { 0 }
+    let stream = std.bytes.Bytes.new()
+    let at: u64 = 8
+    loop {
+        if at+12 > raw.len() { fail cloth_error(field,"$name: incomplete PNG") }
+        let len = std.bytes.load_u32_be(raw,at).to_u64()
+        let end = at+8+len
+        if end+4 > raw.len() { fail cloth_error(field,"$name: truncated chunk") }
+        let tag = raw[at+4..at+8]
+        if std.hash.crc32(raw[at+4..end]) != std.bytes.load_u32_be(raw,end) {
+            fail cloth_error(field,"$name: invalid PNG checksum")
+        }
+        if at == 8 {
+            if !std.bytes.eq(tag,"IHDR") || len != 13 || std.bytes.load_u32_be(raw,16).to_u64() != n ||
+               std.bytes.load_u32_be(raw,20).to_u64() != n || raw[24] != layer.bits.to_u8() ||
+               raw[25] != kind || raw[26] != 0 || raw[27] != 0 || raw[28] != 0 {
+                let format = if rgb { "RGB" } else { "grayscale" }
+                fail cloth_error(field,"$name: expected non-interlaced ${n}x$n ${layer.bits}-bit $format PNG")
+            }
+        } else if std.bytes.eq(tag,"IDAT") {
+            stream.push_bytes(raw[at+8..end])
+        } else if std.bytes.eq(tag,"IEND") && len == 0 && end+4 == raw.len() {
+            break
+        } else {
+            fail cloth_error(field,"$name: expected only IDAT chunks followed by IEND")
+        }
+        at = end+4
+    }
+    let stride = 1+n*(if rgb { 3 } else { layer.bits/8 })
+    let size = n*stride
+    let rows = std.compress.deflate.inflate_zlib(stream.view_of(),std.compress.deflate.Options { max_out:size, size_hint:size }) catch {
+        _ => fail cloth_error(field,"$name: invalid or oversized PNG data")
+    }
+    if rows.len() != size { fail cloth_error(field,"$name: incomplete pixel rows") }
+    for y in 0..n {
+        if rows[y*stride] > 4 { fail cloth_error(field,"$name: invalid PNG filter on row $y") }
+    }
+    rows
+}
+
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = a.to_i32()+b.to_i32()-c.to_i32()
+    let da = std.i32.abs(p-a.to_i32())
+    let db = std.i32.abs(p-b.to_i32())
+    let dc = std.i32.abs(p-c.to_i32())
+    if da <= db && da <= dc { a } else if db <= dc { b } else { c }
+}
+
+// Only the Gray8 maps packed into ORM need unfiltering. Predict from the
+// already decoded channel; leave each RGB output row's filter byte at 0.
+priv fn pack_channel(mut orm: Vec<u8>, rows: [u8], n: u64, channel: u64) {
+    let stride = 3*n+1
+    for y in 0..n {
+        let row = y*(n+1)
+        let filter = rows[row]
+        for x in 0..n {
+            let i = y*stride+1+3*x+channel
+            let a = if x == 0 { 0 } else { orm[i-3] }
+            let b = if y == 0 { 0 } else { orm[i-stride] }
+            let c = if x == 0 || y == 0 { 0 } else { orm[i-stride-3] }
+            let prediction = match filter {
+                1 => a,
+                2 => b,
+                3 => ((a.to_u16()+b.to_u16())/2).to_u8(),
+                4 => paeth(a,b,c),
+                _ => 0,
+            }
+            orm[i] = std.u8.wrapping_add(rows[row+1+x],prediction)
+        }
+    }
+}

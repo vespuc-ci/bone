@@ -6,12 +6,38 @@ priv fn pack(mut data: std.bytes.Bytes, p: Point) {
     data.push_u32_le(p.z.to_f32().to_bits())
 }
 
-priv struct Buffer { data: std.bytes.Bytes, views: Vec<str>, accessors: Vec<str>, meshes: Vec<str>, nodes: Vec<str>, images: Vec<str> }
+// Keep the geometry prefix independent of the requested material and its repeat.
+@derive(std.Json)
+priv struct UvRange {
+    material: u64, offset: u64, count: u64, u: f64, v: f64, scale: str, partial: bool = false
+}
 
-priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str) {
+@derive(std.Json)
+priv struct Geometry {
+    views: Vec<str> = [], accessors: Vec<str> = [], meshes: Vec<str> = [], nodes: Vec<str> = [],
+    names: Vec<str> = [], triangles: u64 = 0, ranges: Vec<UvRange> = [], paints: Vec<Paint>
+}
+
+priv struct Buffer { data: std.bytes.Bytes, geo: Geometry, images: Vec<str> = [] }
+
+priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str, write: bool) {
     let v = mesh.points.len()
     let n = mesh.indices.len()
     let start = buf.data.len()
+    // Current primitives have one metric per axis. Continue it through the
+    // connected rolled edges without promising a known scale there.
+    let range = UvRange { material:mesh.material, offset:start+24*v, count:v, u:0.0, v:0.0, scale:"unknown" }
+    for chart in mesh.charts {
+        if chart.u_mm_per_uv is .Some(u) && chart.v_mm_per_uv is .Some(dy) {
+            range.u = u
+            range.v = dy
+            range.scale = chart.scale.clone()
+        } else { range.partial = true }
+    }
+    buf.geo.ranges.push(move range)
+    buf.geo.names.push(name.clone())
+    buf.geo.triangles += n/3
+    if !write { return }
     let lo = mesh.points[0]
     let hi = mesh.points[0]
     for p in mesh.points {
@@ -29,32 +55,33 @@ priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str) {
         buf.data.push_u32_le(mesh.uv[i].sign.to_f32().to_bits())
     }
     for i in mesh.indices { buf.data.push_u32_le(i) }
-    let k = buf.views.len()
+    let k = buf.geo.views.len()
     let label = std.json.encode(name)
-    buf.nodes.push("{\"name\":$label,\"mesh\":${buf.meshes.len()}${extra}}")
-    buf.meshes.push("{\"name\":$label,\"primitives\":[{\"attributes\":{\"POSITION\":$k,\"NORMAL\":${k+1},\"TEXCOORD_0\":${k+2},\"TANGENT\":${k+3}},\"indices\":${k+4},\"material\":${mesh.material}}]}")
+    buf.geo.nodes.push("{\"name\":$label,\"mesh\":${buf.geo.meshes.len()}${extra}}")
+    buf.geo.meshes.push("{\"name\":$label,\"primitives\":[{\"attributes\":{\"POSITION\":$k,\"NORMAL\":${k+1},\"TEXCOORD_0\":${k+2},\"TANGENT\":${k+3}},\"indices\":${k+4},\"material\":${mesh.material}}]}")
     let bounds = "\"min\":[${lo.x},${lo.y},${lo.z}],\"max\":[${hi.x},${hi.y},${hi.z}]"
-    buf.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":${12*v},\"target\":34962}")
-    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+12*v},\"byteLength\":${12*v},\"target\":34962}")
-    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+24*v},\"byteLength\":${8*v},\"target\":34962}")
-    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+32*v},\"byteLength\":${16*v},\"target\":34962}")
-    buf.views.push("{\"buffer\":0,\"byteOffset\":${start+48*v},\"byteLength\":${4*n},\"target\":34963}")
-    buf.accessors.push("{\"bufferView\":$k,\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\",$bounds}")
-    buf.accessors.push("{\"bufferView\":${k+1},\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\"}")
-    buf.accessors.push("{\"bufferView\":${k+2},\"componentType\":5126,\"count\":$v,\"type\":\"VEC2\"}")
-    buf.accessors.push("{\"bufferView\":${k+3},\"componentType\":5126,\"count\":$v,\"type\":\"VEC4\"}")
-    buf.accessors.push("{\"bufferView\":${k+4},\"componentType\":5125,\"count\":$n,\"type\":\"SCALAR\"}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":${12*v},\"target\":34962}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":${start+12*v},\"byteLength\":${12*v},\"target\":34962}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":${start+24*v},\"byteLength\":${8*v},\"target\":34962}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":${start+32*v},\"byteLength\":${16*v},\"target\":34962}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":${start+48*v},\"byteLength\":${4*n},\"target\":34963}")
+    buf.geo.accessors.push("{\"bufferView\":$k,\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\",$bounds}")
+    buf.geo.accessors.push("{\"bufferView\":${k+1},\"componentType\":5126,\"count\":$v,\"type\":\"VEC3\"}")
+    buf.geo.accessors.push("{\"bufferView\":${k+2},\"componentType\":5126,\"count\":$v,\"type\":\"VEC2\"}")
+    buf.geo.accessors.push("{\"bufferView\":${k+3},\"componentType\":5126,\"count\":$v,\"type\":\"VEC4\"}")
+    buf.geo.accessors.push("{\"bufferView\":${k+4},\"componentType\":5125,\"count\":$n,\"type\":\"SCALAR\"}")
 }
 
 priv struct Part { name: str, mesh: Mesh, extra: str }
 
 priv fn image(mut buf: Buffer, bytes: std.bytes.Bytes, name: str) {
-    buf.images.push("{\"name\":\"$name\",\"bufferView\":${buf.views.len()},\"mimeType\":\"image/png\"}")
-    buf.views.push("{\"buffer\":0,\"byteOffset\":${buf.data.len()},\"byteLength\":${bytes.len()}}")
+    buf.images.push("{\"name\":\"$name\",\"bufferView\":${buf.geo.views.len()},\"mimeType\":\"image/png\"}")
+    buf.geo.views.push("{\"buffer\":0,\"byteOffset\":${buf.data.len()},\"byteLength\":${bytes.len()}}")
     buf.data.push_bytes(bytes.view_of())
     while buf.data.len()%4 != 0 { buf.data.push_byte(0) }
 }
 
+@derive(std.Json)
 priv struct Paint { name: str, rgb: Point, metal: f64, rough: f64, texture: str, two_sided: bool = false }
 
 priv fn unit01(x: f64) -> f64 {
@@ -69,17 +96,24 @@ priv fn unit01(x: f64) -> f64 {
 // dyed sets reuse the colored non-neutral maps. `simple` (stylized) selects
 // the subdued variant in both. Plain paints emit no images, textures or
 // sampler references at all.
-priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool) -> str {
+priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool, surfaces: Surfaces) -> str {
     let sets: Vec<str> = ["weave","walnut","weave_dyed","walnut_dyed"]
     let bases: Map<str,u64> = Map.new()
     for tex in sets {
-        let used = for p in paints { if p.texture == tex { break true } } else { false }
+        let used = for p in paints { if p.texture == tex && !surfaces.by_paint.contains(p.name) { break true } } else { false }
         if !used { continue }
         bases.insert(tex.clone(),buf.images.len())
         let layers = surface_maps(tex.starts_with("walnut"),stylized,!tex.ends_with("_dyed"))
         image(mut buf,layers.color,"$tex.color")
         image(mut buf,layers.normal,"$tex.normal")
         image(mut buf,layers.surface,"$tex.roughness")
+    }
+    let first = buf.images.len()
+    for i in 0..surfaces.maps.len() {
+        let cloth = surfaces.maps[i]
+        image(mut buf,cloth.color,"cloth$i.color")
+        image(mut buf,cloth.normal,"cloth$i.normal")
+        image(mut buf,cloth.orm,"cloth$i.orm")
     }
     let materials: Vec<str> = []
     for item in paints {
@@ -90,7 +124,12 @@ priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool) ->
         let rough = unit01(item.rough)
         let label = std.json.encode(item.name)
         if item.two_sided { label.push(",\"doubleSided\":true") }
-        if bases.lookup(item.texture) is .Some(base) {
+        if surfaces.by_paint.lookup(item.name) is .Some(index) {
+            // glTF defaults to unit factors. Do not retain paint tint, roughness or metallic.
+            let base = first + 3*index
+            let orm = base+2
+            materials.push("{\"name\":$label,\"normalTexture\":{\"index\":${base+1}},\"occlusionTexture\":{\"index\":$orm},\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":$base},\"metallicRoughnessTexture\":{\"index\":$orm}}}")
+        } else if bases.lookup(item.texture) is .Some(base) {
             materials.push("{\"name\":$label,\"normalTexture\":{\"index\":${base+1}},\"pbrMetallicRoughness\":{\"baseColorFactor\":[$r,$g,$b,1],\"baseColorTexture\":{\"index\":$base},\"metallicFactor\":$metal,\"roughnessFactor\":$rough,\"metallicRoughnessTexture\":{\"index\":${base+2}}}}")
         } else {
             materials.push("{\"name\":$label,\"pbrMetallicRoughness\":{\"baseColorFactor\":[$r,$g,$b,1],\"metallicFactor\":$metal,\"roughnessFactor\":$rough}}")
@@ -109,9 +148,9 @@ priv fn painted_surfaces(mut buf: Buffer, paints: Vec<Paint>, stylized: bool) ->
 
 priv fn json_close(mut buf: Buffer, roots: Vec<u64>, block: str, generator: str) -> std.bytes.Bytes {
     let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"$generator\"},\"scene\":0,\"scenes\":[{\"nodes\":${std.json.encode(roots)}}],"
-    json.push("\"nodes\":[${std.text.join(buf.nodes, ",")}],\"meshes\":[${std.text.join(buf.meshes, ",")}],")
+    json.push("\"nodes\":[${std.text.join(buf.geo.nodes, ",")}],\"meshes\":[${std.text.join(buf.geo.meshes, ",")}],")
     json.push(block)
-    json.push("\"buffers\":[{\"byteLength\":${buf.data.len()}}],\"bufferViews\":[${std.text.join(buf.views, ",")}],\"accessors\":[${std.text.join(buf.accessors, ",")}]}")
+    json.push("\"buffers\":[{\"byteLength\":${buf.data.len()}}],\"bufferViews\":[${std.text.join(buf.geo.views, ",")}],\"accessors\":[${std.text.join(buf.geo.accessors, ",")}]}")
     while json.len()%4 != 0 { json.push(" ") }
     let size = 28 + json.len() + buf.data.len()
     let out = std.bytes.Bytes.with_capacity(size)
@@ -127,12 +166,35 @@ priv fn json_close(mut buf: Buffer, roots: Vec<u64>, block: str, generator: str)
     out
 }
 
-priv fn painted_glb(parts: Vec<Part>, paints: Vec<Paint>, stylized: bool) -> std.bytes.Bytes {
-    let buf = Buffer { data: std.bytes.Bytes.new(), views: [], accessors: [], meshes: [], nodes: [], images: [] }
+priv fn pack_geometry(move d: Document, write: bool) -> Buffer {
+    let buf = Buffer { data:std.bytes.Bytes.new(), geo:Geometry { paints:move d.paints } }
+    for item in d.parts { part(mut buf,item.name,item.mesh,item.extra,write) }
+    buf
+}
+
+priv fn painted_glb(mut buf: Buffer, stylized: bool, surfaces: Surfaces) -> std.bytes.Bytes fails { Invalid } {
     let roots: Vec<u64> = []
-    for item in parts {
-        roots.push(buf.nodes.len())
-        part(mut buf, item.name, item.mesh, item.extra)
+    for i in 0..buf.geo.nodes.len() { roots.push(i) }
+    for r in buf.geo.ranges {
+        let name = buf.geo.paints[r.material].name
+        let .Some(idx) = surfaces.by_paint.lookup(name) else { continue }
+        if r.scale == "unknown" { continue }
+        let repeat = surfaces.maps[idx].repeat_mm
+        for i in 0..r.count {
+            let at = r.offset + 8*i
+            for axis in 0..2 {
+                let offset = at + 4*axis
+                let uv = std.f32.from_bits(std.bytes.load_u32_le(buf.data.view_of(),offset))
+                let mm = if axis == 0 { r.u } else { r.v }
+                let value = (uv.to_f64()*mm/repeat).to_f32()
+                if !std.f64.is_finite(value.to_f64()) {
+                    fail Invalid { code:"E_REPEAT", message:"paint:$name: increase the physical repeat" }
+                }
+                buf.data.put_u32_le(offset,value.to_bits())
+            }
+        }
     }
-    json_close(mut buf, roots, painted_surfaces(mut buf, paints, stylized), "Bone $VERSION")
+    let paints = std.mem.replace(mut buf.geo.paints,[])
+    let block = painted_surfaces(mut buf,paints,stylized,surfaces)
+    json_close(mut buf,roots,block,"Bone $VERSION")
 }

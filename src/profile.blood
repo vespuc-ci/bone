@@ -3,7 +3,7 @@ namespace bone
 priv const STEPS: u64 = 256
 priv const TAU: f64 = 6.283185307179586
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Point { x: f64, y: f64, z: f64 }
 
 priv fn sub(a: Point, b: Point) -> Point { Point { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }

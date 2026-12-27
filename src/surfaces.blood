@@ -1,0 +1,130 @@
+namespace bone
+
+priv struct BakeOptions {
+    cache: str = "", generator: str = "", pixels: u64 = 512,
+    profile: str = "standard", generate: bool
+}
+
+priv fn bake_options(args: Vec<str>, write: bool) -> BakeOptions needs { std.sys.Fs } fails { Invalid } {
+    let opts = BakeOptions { generate:write }
+    let seen: Set<str> = Set.new()
+    let i: u64 = if write { 4 } else { 3 }
+    while i < args.len() {
+        let flag = args[i]
+        if i+1 == args.len() || !seen.insert(flag.clone()) { fail Invalid { code:"E_USAGE", message:USAGE } }
+        let value = args[i+1]
+        match flag {
+            "--cache" => {
+                let err = Invalid { code:"E_CACHE", message:"choose an existing private cache directory" }
+                opts.cache = std.sys.Fs.resolve(value) ?? fail err.clone()
+                let stat = std.sys.Fs.lstat(opts.cache) ?? fail err.clone()
+                if !(stat.kind is .Dir) { fail move err }
+            },
+            "--csfiber" => {
+                if !value.starts_with("/") { fail Invalid { code:"E_GENERATOR", message:"supply an absolute path to a trusted local csfiber or bind a finished manifest.json" } }
+                opts.generator = value.clone()
+            },
+            "--size" => {
+                opts.pixels = std.num.parse_u64(value) ?? 0
+                if opts.pixels < 256 || opts.pixels > 2048 { fail Invalid { code:"E_SIZE", message:"choose a bake size in 256..2048" } }
+            },
+            "--profile" => {
+                if value != "standard" { fail Invalid { code:"E_PROFILE", message:"only the standard profile can be exported" } }
+            },
+            _ => fail Invalid { code:"E_USAGE", message:USAGE },
+        }
+        i += 2
+    }
+    opts
+}
+
+@derive(std.Json)
+priv struct SurfaceReport {
+    slot: str, path: str, pixels: u64, repeat_mm: f64, generator: str,
+    unrepresented: Vec<str>, approximate_scale_parts: Vec<str>, unknown_scale_parts: Vec<str>
+}
+
+priv struct Surfaces {
+    maps: Vec<Cloth> = [], by_paint: Map<str,u64> = Map.new(),
+    reports: Vec<SurfaceReport> = [], bakes: u64 = 0
+}
+
+priv fn load_surface(root: str, link: MaterialLink, opts: BakeOptions) -> BakeResult
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid } {
+    if link.path.ends_with(".fiber") { return resolve_recipe(root,link.path,opts)? }
+    BakeResult { cloth:read_cloth(root,link.path)?, baked:false }
+}
+
+priv fn resolve_surfaces(root: str, links: Vec<MaterialLink>, geo: Geometry, opts: BakeOptions) -> Surfaces
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid } {
+    let surfaces = Surfaces {}
+    let known: Map<str,u64> = Map.new()
+    let total: u64 = 0
+    for link in links {
+        let idx = known.lookup(link.path) ?? surfaces.maps.len()
+        if idx == surfaces.maps.len() {
+            let result = load_surface(root,link,opts) catch {
+                Invalid { code,message,detail } => {
+                    let field = if detail is .Some(d) && !d.channel.is_empty() { d.channel.clone() } else { "path" }
+                    fail link_error(link,code,message,field)
+                },
+            }
+            let maps = result.cloth
+            total += maps.color.len()+maps.normal.len()+maps.orm.len()
+            if total > 134217728 { fail link_error(link,"E_MAP_LIMIT","reduce texture sizes to fit 128 MiB","pixels") }
+            if result.baked { surfaces.bakes += 1 }
+            known.insert(link.path.clone(),idx)
+            surfaces.maps.push(move result.cloth)
+        }
+        surfaces.by_paint.insert(link.name.clone(),idx)
+        let cloth = surfaces.maps[idx]
+        let approximate: Vec<str> = []
+        let unknown: Vec<str> = []
+        for i in 0..geo.ranges.len() {
+            let r = geo.ranges[i]
+            if geo.paints[r.material].name != link.name { continue }
+            if r.scale == "approximate" { approximate.push(geo.names[i].clone()) }
+            if r.partial || r.scale == "unknown" { unknown.push(geo.names[i].clone()) }
+        }
+        surfaces.reports.push(SurfaceReport {
+            slot:"paint:${link.name}", path:link.path.clone(), pixels:cloth.pixels,
+            repeat_mm:cloth.repeat_mm, generator:cloth.version.clone(),
+            unrepresented:["height_mm","sheen_weight","anisotropy"],
+            approximate_scale_parts:move approximate, unknown_scale_parts:move unknown
+        })
+    }
+    surfaces
+}
+
+priv fn assemble(args: Vec<str>, text: str, write: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Invalid, std.sys.IoError } {
+    let style = args[2]
+    if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
+    let opts = bake_options(args,write)?
+    let links = material_links(text)?
+    let key = geometry_key(text,style,links)
+    let path = std.path.join(opts.cache,"mesh-$key.bin")
+    let cache = write && !opts.cache.is_empty()
+    let hit: Option<Buffer> = if cache { cached_geometry(path,key) } else { .None }
+    let builds: u64 = if hit.is_some() { 0 } else { 1 }
+    let buf = hit ?? pack_geometry(document(text,style,false)?,write)
+    let folder = std.path.parent(args[1]) ?? ""
+    let root = if folder.is_empty() { "." } else { folder.clone() }
+    let surfaces = resolve_surfaces(root,links,buf.geo,opts)?
+    let bytes: u64 = 0
+    if write {
+        if cache && builds == 1 {
+            store_geometry(path,key,buf) catch {
+                std.sys.IoError { kind, path: file } => fail Invalid { code:"E_CACHE", message:"$file: ${kind.message()}" },
+            }
+        }
+        let data = painted_glb(mut buf,style == "A",surfaces)?
+        save(args[3],data)?
+        bytes = data.len()
+    }
+    let report = AssemblyReport {
+        style:style.clone(), parts:move buf.geo.names, triangles:buf.geo.triangles, bytes_written:bytes,
+        geometry_builds:builds, material_bakes:surfaces.bakes, materials:move surfaces.reports
+    }
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+}
