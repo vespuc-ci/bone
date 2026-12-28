@@ -46,6 +46,28 @@ To change several values together, pass up to 16 distinct ID/value pairs from th
 
 A single edit returns `definition_id`; a multi-edit returns `definition_ids` in request order.
 
+## Open an exported GLB
+
+`export` writes a self-contained, static **glTF 2.0** binary. PNG images are embedded; the GLB needs neither the `.bone` source nor external texture files. Bone uses Y-up metres in the export, rather than the source's millimetres.
+
+Discover the portable assembly before exporting:
+
+```sh
+./out/csbone select examples/pivot_fan.bone C | jq '.frames[] | {key,parent}'
+./out/csbone rules export
+```
+
+Each `select.frames` key names a GLB node. Mesh nodes come first to preserve the node indices reported by `select` and `bindings`. Meshless frames, component mounts and sockets follow in frame order. Follow `children` from the scene roots rather than inferring parents from array order or dotted names.
+
+Each node has a transform local to its parent, and mesh vertices are local to their owning frame. In `pivot_fan`, rotating `pivot` moves the head without moving the pedestal. Mirrored frames can have negative-determinant matrices; an importer must preserve that reflection.
+
+This is an editable node hierarchy, not an animated or parametric asset. It contains no animation, skinning, constraints, physics, cameras, lights or embedded Bone source. Change the `.bone` model and export to a fresh path to regenerate it.
+
+Materials use core glTF metallic-roughness PBR: base color, metallic and roughness factors or maps, normal and occlusion maps, UV set 0, tangent frames and `doubleSided` when required. Bound materials can also emit `KHR_materials_transmission` and `KHR_materials_ior`. Other material extensions and models—including clearcoat, sheen, specular, volume, iridescence and unlit—and alpha cutout or blending are not exported. An importer without the optional transmission or IOR extensions can still read the core asset, but those optical effects will differ.
+
+- **Tested compatibility:** Blender **4.5.3 LTS**, importing [console_table](examples/console_table.bone) and [pivot_fan](examples/pivot_fan.bone) in style `C`, including geometry, scale, orientations, hierarchy, pivots, UVs and embedded material assignments.
+- **Intended, not individually tested:** other glTF 2.0 importers. Check mirrored transforms and optional extension support in the target application.
+
 ## Check a mesh before export
 
 Keep the style fixed. Compare the same [pawn](examples/pawn.bone) at two densities:
