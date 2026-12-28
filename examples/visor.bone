@@ -1,0 +1,14 @@
+model Slipstream
+# Widen to 242mm. The end of each slot stays 14mm from its temple.
+param width = 196mm
+param level = 3
+derive half = width / 2
+derive vent = half - 14mm - 21mm
+paint azure = 0.024,0.18,0.27,0.24,0.23
+paint alloy = 0.56,0.58,0.6,0.8,0.31
+section slot = rounded 42mm,9mm,4.5mm
+row sill = -half,20mm,0mm; -half/2,-4mm,34mm; 0mm,12mm,44mm; half/2,-4mm,34mm; half,20mm,0mm
+row brow = -half,67mm,0mm; -half/2,80mm,34mm; 0mm,81mm,44mm; half/2,80mm,34mm; half,67mm,0mm
+part shield azure = skin open,level,sill,brow; trim left,slot,z,-vent,54mm; trim right,slot,z,vent,54mm | pin pivotL 0.04,0.36 | pin pivotR 0.96,0.36
+part leftCap alloy = cylinder 4mm,2mm | follow shield.pivotL
+part rightCap alloy = cylinder 4mm,2mm | follow shield.pivotR

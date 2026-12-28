@@ -34,6 +34,10 @@ priv fn patch_cell(net: Net, u: f64, v: f64, line: u64) -> (u64,u64,f64,f64) fai
     let x = patch_grid(u,spans)
     if net.closed && x == spans.to_f64() { x = 0.0 }
     let y = patch_grid(v,net.rows-1)
+    for cut in net.openings {
+        let p = xyz(x,y,0.0)
+        if section_inside(cut.grid,p) || on_ring(cut.grid,p) { fail problem(line,"surface sample on or inside trim '${cut.name}'") }
+    }
     let col = std.f64.floor(x).to_u64()
     let row = std.f64.floor(y).to_u64()
     for down in 0..2 {

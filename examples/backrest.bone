@@ -1,0 +1,13 @@
+model Carry
+# Increase bow to 72mm. The piping follows the handhold, not the row cage.
+param bow = 32mm
+paint shell = 0.61,0.19,0.055,0,0.46
+paint welt = 0.088,0.033,0.014,0,0.5
+anchor center = 0mm,225mm,0mm
+anchor forward = 0mm,0mm,1mm
+section grip = rounded 118mm,34mm,15mm
+row foot = -155mm,0mm,0mm; 0mm,0mm,-bow; 155mm,0mm,0mm
+row waist = -196mm,153mm,0mm; 0mm,153mm,-bow; 196mm,153mm,0mm
+row top = -181mm,274mm,0mm; 0mm,312mm,-bow; 181mm,274mm,0mm
+part back shell = skin open,3,foot,waist,top; inflate center,forward,135mm,9mm,2; trim handhold,grip,z,0mm,228mm
+part piping welt = binding back,handhold,1.4mm

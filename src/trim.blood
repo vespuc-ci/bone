@@ -1,0 +1,210 @@
+namespace bone
+
+// grid is in column/row units, not material UVs. Each straight piece ends
+// at the next triangle edge, so containment is exact in either domain.
+priv struct Opening {
+    name: str, axis: str, profile: Vec<Point>, grid: Vec<Point>, rim: Vec<Point>
+}
+
+priv fn project_sheet(p: Point, axis: str) -> Point {
+    if axis == "x" { return xyz(p.y,p.z,0.0) }
+    if axis == "y" { return xyz(p.x,p.z,0.0) }
+    xyz(p.x,p.y,0.0)
+}
+
+priv fn crosses_ring(r: Vec<Point>, a: Point, b: Point) -> bool {
+    for i in 0..r.len() {
+        if section_contact(a,b,r[i],r[(i+1)%r.len()]) { return true }
+    }
+    false
+}
+
+priv fn on_ring(r: Vec<Point>, p: Point) -> bool {
+    for i in 0..r.len() {
+        let a = r[i]
+        let b = r[(i+1)%r.len()]
+        if section_on_edge(a,b,p,cap_turn(a,b,p)) { return true }
+    }
+    false
+}
+
+// A disk with a regular grid has just this exterior. Its projected winding
+// counts signed preimages. We additionally require one sign on all faces
+// under the profile box, so a fold cannot hide two opposite hits.
+priv fn sheet_degree(net: Net, ring: Vec<Point>, axis: str, line: u64) -> f64 fails { Invalid } {
+    let n = net.cols
+    let m = net.rows
+    let edge: Vec<Point> = []
+    for i in 0..(n-1) { edge.push(project_sheet(net.pts[i],axis)) }
+    for j in 1..m { edge.push(project_sheet(net.pts[j*n-1],axis)) }
+    for i in 1..n { edge.push(project_sheet(net.pts[n*m-i],axis)) }
+    for j in 1..m { edge.push(project_sheet(net.pts[(m-j)*n],axis)) }
+    let p = ring[0]
+    let degree = 0.0
+    for i in 0..edge.len() {
+        let a = edge[i]
+        let b = edge[(i+1)%edge.len()]
+        if section_inside(ring,a) || on_ring(ring,a) || (length(sub(a,b)) > SECTION_EPS && crosses_ring(ring,a,b)) {
+            fail problem(line,"trim must stay strictly inside the sheet")
+        }
+        if a.y <= p.y && b.y > p.y && cap_turn(a,b,p) > 0.0 { degree += 1.0 }
+        if b.y <= p.y && a.y > p.y && cap_turn(a,b,p) < 0.0 { degree -= 1.0 }
+    }
+    if std.f64.abs(degree) != 1.0 { fail problem(line,"trim needs one transverse hit; check projection axis and folds") }
+    degree
+}
+
+@derive(Copy)
+priv struct CutHit { station: f64, p: Point, a: u64, b: u64, c: u64 }
+
+priv fn sheet_contains(a: Point, b: Point, p: Point) -> bool {
+    cap_turn(a,b,p) >= -SECTION_EPS*length(sub(b,a))
+}
+
+// Collect profile corners and proper edge crossings. An exact vertex hit
+// (including a collinear run) contributes the original grid vertex instead.
+priv fn sheet_hits(mut hits: Vec<CutHit>, ring: Vec<Point>, xy: Vec<Point>, tri: Vec<u64>) {
+    for i in 0..ring.len() {
+        let p = ring[i]
+        let q = ring[(i+1)%ring.len()]
+        let d = sub(q,p)
+        let inside = true
+        for k in 0..3 {
+            let a = xy[tri[k]]
+            let b = xy[tri[(k+1)%3]]
+            if !sheet_contains(a,b,p) { inside = false }
+            let u = cap_turn(p,q,a)
+            let v = cap_turn(p,q,b)
+            let t = -1.0
+            if section_on_edge(p,q,a,u) { t = dot(sub(a,p),d)/dot(d,d) }
+            else if u*v < 0.0 && !section_on_edge(p,q,b,v) {
+                let x = cap_turn(a,b,p)
+                let y = cap_turn(a,b,q)
+                if x*y < 0.0 { t = x/(x-y) }
+            }
+            if t > 0.0 && t < 1.0 {
+                hits.push(CutHit { station:i.to_f64()+t,p:add(p,mul(d,t)),a:tri[0],b:tri[1],c:tri[2] })
+            }
+        }
+        if inside { hits.push(CutHit { station:i.to_f64(),p,a:tri[0],b:tri[1],c:tri[2] }) }
+    }
+}
+
+// One draw vertex per station, shared by both incident faces. Keep the
+// original piecewise-linear map for position, material UV and grid domain.
+priv fn sheet_vertex(mut mesh: Mesh, mut xy: Vec<Point>, mut grid: Vec<Point>, h: CutHit) -> u64 {
+    let ids = [h.a,h.b,h.c]
+    let area = cap_turn(xy[h.a],xy[h.b],xy[h.c])
+    let p = xyz(0.0,0.0,0.0)
+    let n = p
+    let t = p
+    let g = p
+    let u = 0.0
+    let v = 0.0
+    for i in 0..3 {
+        let k = ids[i]
+        if length(sub(h.p,xy[k])) <= SECTION_EPS { return k }
+        let w = cap_turn(xy[ids[(i+1)%3]],xy[ids[(i+2)%3]],h.p)/area
+        p = add(p,mul(mesh.points[k],w))
+        n = add(n,mul(mesh.normals[k],w))
+        t = add(t,mul(mesh.tangents[k],w))
+        g = add(g,mul(grid[k],w))
+        u += mesh.uv[k].u*w
+        v += mesh.uv[k].v*w
+    }
+    let id = mesh.points.len()
+    geo_vertex(mut mesh,p,unit(n),u,v,1.0,t)
+    xy.push(h.p)
+    grid.push(g)
+    id
+}
+
+priv fn sheet_face(indices: Vec<u32>, at: u64, sign: f64) -> Vec<u64> {
+    let a = indices[at].to_u64()
+    let b = indices[at+1].to_u64()
+    let c = indices[at+2].to_u64()
+    if sign > 0.0 { return [a,b,c] }
+    [a,c,b]
+}
+
+priv fn sheet_near(xy: Vec<Point>, tri: Vec<u64>, box: ContactBounds) -> bool {
+    contact_bounds_near(contact_triangle_bounds(xy[tri[0]],xy[tri[1]],xy[tri[2]]),box)
+}
+
+priv fn trim_sheet(mut mesh: Mesh, mut net: Net, mut grid: Vec<Point>, args: str, doc: Document, vars: Vec<Binding>, line: u64) fails { Invalid } {
+    let f = section_args(args,line)?
+    if f.len() != 5 { fail problem(line,"trim name,section,x|y|z,du,dv") }
+    let name = f[0].trim()
+    identifier(name,line)?
+    let axis = f[2].trim()
+    if axis != "x" && axis != "y" && axis != "z" { fail problem(line,"trim axis must be x, y or z") }
+    let section = named_section(doc,f[1].trim(),line)?
+    if section.rings.len() != 1 { fail problem(line,"trim needs a single ring") }
+    let delta = xyz(quantity(f[3],vars,1,line)?,quantity(f[4],vars,1,line)?,0.0)
+    let ring: Vec<Point> = []
+    let box = ContactBounds { lo:add(section.rings[0][0],delta),hi:add(section.rings[0][0],delta),valid:true }
+    for p in section.rings[0] {
+        let q = add(p,delta)
+        ring.push(q)
+        box = contact_triangle_bounds(box.lo,box.hi,q)
+    }
+    section_check_ring(ring,true,line)?
+    for prior in net.openings {
+        if name == prior.name || axis != prior.axis { fail problem(line,"use distinct trim names and the same projection axis") }
+        for i in 0..ring.len() {
+            if crosses_ring(prior.profile,ring[i],ring[(i+1)%ring.len()]) || section_inside(prior.profile,ring[i]) || section_inside(ring,prior.profile[0]) {
+                fail problem(line,"trim profiles must be disjoint")
+            }
+        }
+    }
+    let sign = sheet_degree(net,ring,axis,line)?
+    let xy: Vec<Point> = []
+    for p in mesh.points { xy.push(project_sheet(p,axis)) }
+    let hits: Vec<CutHit> = []
+    let work: u64 = 0
+    for i in 0..(mesh.indices.len()/3) {
+        let tri = sheet_face(mesh.indices,3*i,sign)
+        if !sheet_near(xy,tri,box) { continue }
+        let normal = cross(sub(mesh.points[tri[1]],mesh.points[tri[0]]),sub(mesh.points[tri[2]],mesh.points[tri[0]]))
+        if cap_turn(xy[tri[0]],xy[tri[1]],xy[tri[2]]) <= 1.0e-8*length(normal) {
+            fail problem(line,"trim projection is tangent or folded; choose another axis")
+        }
+        work += ring.len()
+        if work > 8000000 || hits.len() > 32768 { fail problem(line,"trim exceeds intersection budget") }
+        sheet_hits(mut hits,ring,xy,tri)
+    }
+    hits.sort_by { a,b => if a.station < b.station { .Less } else if a.station > b.station { .Greater } else { .Equal } }
+    let loop_ids: Vec<u64> = []
+    let opening = Opening { name,axis,profile:ring.clone(),grid:[],rim:[] }
+    for h in hits {
+        if !loop_ids.is_empty() && length(sub(h.p,xy[loop_ids[loop_ids.len()-1]])) <= SECTION_EPS { continue }
+        if !loop_ids.is_empty() && length(sub(h.p,xy[loop_ids[0]])) <= SECTION_EPS { continue }
+        let id = sheet_vertex(mut mesh,mut xy,mut grid,h)
+        loop_ids.push(id)
+        opening.grid.push(grid[id])
+        opening.rim.push(mesh.points[id])
+    }
+    if loop_ids.len() < ring.len() || loop_ids.len() > 4096 || work/ring.len()*loop_ids.len() > 32000000 {
+        fail problem(line,"incomplete or excessive trim boundary (max 4096 stations)")
+    }
+    cut_faces(mut mesh,xy,loop_ids,ring,box,sign,line)?
+    net.openings.push(move opening)
+}
+
+priv fn edge_binding(args: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let f = section_args(args,line)?
+    if f.len() != 3 { fail problem(line,"binding target,trimName,radius") }
+    let target = f[0].trim()
+    let .Some(patch) = doc.patches.get_view(target) else { fail problem(line,"binding requires an earlier sheet '$target'") }
+    let name = f[1].trim()
+    let radius = quantity(f[2],vars,1,line)?
+    for cut in patch.net.openings {
+        if cut.name != name { continue }
+        let axis = if cut.axis == "x" { RIGHT } else if cut.axis == "y" { UP } else { FRONT }
+        let path: Vec<Point> = []
+        for p in cut.rim { path.push(add(transform(patch.basis,p),patch.shift)) }
+        let mesh = oriented_loop(path,radius,0.0,transform(patch.basis,axis),mat)?
+        return Shape { mesh:move mesh,start:path[0],end:path[0],world_path:true }
+    }
+    fail problem(line,"no trim '$name' on '$target'")
+}

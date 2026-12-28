@@ -4,7 +4,7 @@ priv struct ControlRow { line: u64, points: Vec<Point> }
 priv struct Patch { net: Net, basis: Basis, shift: Point }
 priv struct Net {
     pts: Vec<Point>, cols: u64, rows: u64, closed: bool,
-    ridges: Vec<u64> = [], holes: Set<u64> = Set.new()
+    ridges: Vec<u64> = [], holes: Set<u64> = Set.new(), openings: Vec<Opening> = []
 }
 
 priv fn control_row(body: str, doc: Document, line: u64) -> ControlRow fails { Invalid } {
@@ -199,7 +199,16 @@ priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64
     if terms.len() > 49 { fail problem(line,"at most 48 local operations") }
     let net = if kind == "skin" { skin_grid(terms[0],doc,vars,line)? } else { pleat_grid(terms[0],vars,doc.vertices,line)? }
     let ops: Vec<Stroke> = []
-    for k in 1..terms.len() { append_strokes(mut ops,terms[k],vars,line)? }
+    let trims: Vec<str> = []
+    for k in 1..terms.len() {
+        let (op,body) = command(terms[k])
+        if op == "trim" { trims.push(body.clone()); continue }
+        if !trims.is_empty() { fail problem(line,"apply local strokes before trim") }
+        append_strokes(mut ops,terms[k],vars,line)?
+    }
+    if !trims.is_empty() && (net.closed || !net.ridges.is_empty() || !net.holes.is_empty() || trims.len() > 2) {
+        fail problem(line,"use up to two trims on a continuous open sheet without ridges or perforations")
+    }
     for p in mut net.pts {
         let rest = p
         for op in ops { p = sculpt(rest,p,op) }
@@ -212,6 +221,12 @@ priv fn fabric(kind: str, args: str, doc: Document, vars: Vec<Binding>, mat: u64
     let first: u64 = 0
     for last in net.ridges { skin_band(mut mesh,net,first,last,line,pleated,across,down)?; first = last }
     skin_band(mut mesh,net,first,net.rows-1,line,pleated,across,down)?
+    if !trims.is_empty() {
+        let grid: Vec<Point> = []
+        for i in 0..net.pts.len() { grid.push(xyz((i%net.cols).to_f64(),(i/net.cols).to_f64(),0.0)) }
+        for term in trims { trim_sheet(mut mesh,mut net,mut grid,term,doc,vars,line)? }
+        pack_sheet(mut mesh)
+    }
     if net.closed {
         close_row(mut mesh,net,0,start,line)?
         close_row(mut mesh,net,net.rows-1,end,line)?

@@ -1,0 +1,5 @@
+model Screen
+# Project through the sampled folds, not the flat cloth pattern.
+paint linen = 0.67,0.52,0.31,0,0.85
+section window = circle 21mm
+part screen linen = pleat 320mm,235mm,270mm,4,18mm,0mm,0.12,8; trim port,window,z,7mm,128mm

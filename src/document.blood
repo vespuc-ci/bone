@@ -224,6 +224,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     let (kind,args) = command(text)
     if kind == "panel" { return panel_shape(read_panel(args,doc,vars,line)?,mat,line)? }
     if kind == "tape" { return tape(args,doc,vars,mat,line)? }
+    if kind == "binding" { return edge_binding(args,doc,vars,mat,line)? }
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
     let origin = xyz(0.0,0.0,0.0)
     if kind == "frame" {
@@ -299,7 +300,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape"]
+    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape","binding"]
     shapes.contains(kind)
 }
 
@@ -361,7 +362,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     let faces: Vec<str> = []
     let pins: Vec<str> = []
     if mount is .Some(m) {
-        if s.world_path { fail problem(line,"tape follows a placed surface; declare it as a separate part, not a member") }
+        if s.world_path { fail problem(line,"tape or binding follows a placed surface; declare it as a separate part, not a member") }
         let .Some(frame) = doc.endpoints.get_view(m.key) else { fail problem(line,"missing member frame") }
         parent = frame.to_owned()
         parent_id = doc.owners.lookup(m.key) ?? fail problem(line,"missing parent frame")
