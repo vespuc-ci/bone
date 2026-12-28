@@ -1,0 +1,84 @@
+model Switchback
+# +Z faces out. Loading pushes the front out but leaves the back panel in place.
+control load = 28mm
+range load = 0mm,60mm
+control crease = 9mm
+range crease = 0mm,15mm
+derive nose = 83mm+load
+derive slack = 1-load/75mm
+paint shell = 0.036,0.154,0.144,0,0.79
+paint pocket = 0.056,0.214,0.191,0,0.75
+paint bound = 0.018,0.046,0.043,0,0.69
+paint nylon = 0.033,0.042,0.045,0,0.8
+paint zip = 0.011,0.014,0.018,0,0.5
+paint tooth = 0.17,0.19,0.19,0.51,0.38
+paint tab = 0.84,0.21,0.032,0,0.55
+paint suede = 0.29,0.123,0.057,0,0.73
+
+# 20 stations around the gusset; front and rear centres are 3 and 13.
+row girth = -142mm,0mm,nose*0.68; -121mm,0mm,nose*0.92; -81mm,0mm,nose; 0mm,0mm,nose*1.04; 81mm,0mm,nose; 121mm,0mm,nose*0.92; 142mm,0mm,nose*0.68; 149mm,0mm,32mm; 149mm,0mm,-22mm; 145mm,0mm,-62mm; 132mm,0mm,-79mm; 106mm,0mm,-86mm; 65mm,0mm,-88mm; 0mm,0mm,-89mm; -65mm,0mm,-88mm; -106mm,0mm,-86mm; -132mm,0mm,-79mm; -145mm,0mm,-62mm; -149mm,0mm,-22mm; -149mm,0mm,32mm
+row floor = copy girth; 0.75,1,0.73; 0mm,0mm,0mm
+row toe = copy girth; 0.93,1,0.94; 0mm,2mm,0mm
+row skirt = copy girth; 1,1,1; 0mm,21mm,0mm
+row lower = copy girth; 1.02,1,1.02; 0mm,69mm,0mm
+row waist = copy girth; 0.97,1,0.99; -3mm,156mm,0mm
+row belly = copy girth; 1,1,1; 1mm,236mm,0mm
+row upper = copy girth; 0.98,1,0.95; 0mm,310mm,-4mm
+row yoke = copy girth; 0.89,1,0.82; 0mm,377mm,-12mm
+row arch = copy girth; 0.68,1,0.66; 0mm,418mm,-20mm
+row crest = copy girth; 0.39,1,0.39; 0mm,438mm,-24mm
+row crown = copy girth; 0.15,1,0.14; 0mm,441mm,-25mm
+anchor out = 0mm,0mm,1mm
+anchor side = 1mm,0mm,0mm
+anchor tuck = 118mm,320mm,nose*0.72
+anchor endTuck = 28mm,256mm,nose
+anchor pit = -49mm,313mm,nose*0.88
+anchor low = 144mm,94mm,16mm
+anchor high = 146mm,178mm,-42mm
+part sack shell = skin closed,3,floor,toe,skirt,lower,waist,belly,upper,yoke,arch,crest,crown; fold tuck,out,46mm,-crease,2,endTuck; dent pit,out,92mm,slack*23mm,2; pair x vary 31,0.32 gather low,side,72mm,5mm,2,high,32; pair x fold low,side,45mm,-8mm,2,high | pin left 14/20,0.71 | pin right 12/20,0.71 | pin footL 16/20,0.31 | pin footR 10/20,0.31 | pin gripL 14/20,0.86 | pin gripR 12/20,0.86
+part boot suede = tape sack,0,0.267,1,0.267,16mm,2mm,256
+part welt bound = tape sack,0,0.29,1,0.29,4mm,2mm,256
+part seamL bound = tape sack,0.015,0.29,0.015,0.97,4mm,2mm,100
+part seamR bound = tape sack,0.285,0.29,0.285,0.97,4mm,2mm,100
+part zipR zip = tape sack,7.5/20,0.35,7.5/20,1,13mm,2mm,128
+part zipL zip = tape sack,18.5/20,0.35,18.5/20,1,13mm,2mm,128
+part coilR tooth = tape sack,7.5/20,0.35,7.5/20,1,3mm,3mm,128
+part coilL tooth = tape sack,18.5/20,0.35,18.5/20,1,3mm,3mm,128
+part bridge zip = sweep 5mm,(zipL.end.x,zipL.end.y,zipL.end.z),(zipR.end.x,zipR.end.y,zipR.end.z)
+part sliderTop tooth = box 16mm,9mm,16mm,2mm | at zipR.end
+part pullTop tab = sweep 2mm,(zipR.end.x,zipR.end.y+4mm,zipR.end.z-5mm),(62mm,452mm,-44mm),(62mm,452mm,-3mm),(zipR.end.x,zipR.end.y+4mm,zipR.end.z+5mm)
+
+# Projecting bellows pocket follows the load. Recessed rear is buried in the shell.
+row pouch = -116mm,0mm,15mm; -105mm,0mm,35mm; -78mm,0mm,44mm; 0mm,0mm,49mm; 78mm,0mm,44mm; 105mm,0mm,35mm; 116mm,0mm,15mm; 112mm,0mm,-25mm; 0mm,0mm,-32mm; -112mm,0mm,-25mm
+row p0 = copy pouch; 0.86,1,0.62; 0mm,70mm,nose-7mm
+row p1 = copy pouch; 1,1,1; 0mm,79mm,nose-7mm
+row p2 = copy pouch; 1,1,1; 0mm,116mm,nose-7mm
+row p3 = copy pouch; 0.97,1,0.95; 0mm,199mm,nose-7mm
+row p4 = copy pouch; 0.92,1,0.73; 0mm,219mm,nose-7mm
+row p5 = copy pouch; 0.83,1,0.38; 0mm,228mm,nose-7mm
+anchor dogear = -92mm,92mm,nose+30mm
+anchor dart = -42mm,133mm,nose+40mm
+part stash pocket = skin closed,3,p0,p1,p2,p3,p4,p5; fold dogear,out,26mm,-crease,2,dart | pin pull 0.47,0.56 | pin badge 0.3,0.41
+part mouth zip = tape stash,0.03,0.56,0.57,0.56,12mm,2mm,120
+part coil tooth = tape stash,0.03,0.56,0.57,0.56,3mm,3mm,120
+part slider tooth = box 12mm,7mm,17mm,2mm | follow stash.pull
+part pull tab = sweep 2mm,(stash.pull.x,stash.pull.y,stash.pull.z+3mm),(stash.pull.x+18mm,stash.pull.y-35mm,stash.pull.z+21mm),(stash.pull.x-29mm,stash.pull.y-51mm,stash.pull.z+24mm),(stash.pull.x-4mm,stash.pull.y,stash.pull.z+5mm)
+part patch suede = box 43mm,3mm,25mm,1mm | follow stash.badge
+part tag tab = tape sack,0.15,0.665,0.15,0.74,18mm,3mm,40
+
+# Broad padded shoulder slings, tapering into the lower adjusters.
+row pad = -28mm,0mm,0mm; -24mm,0mm,6mm; 0mm,0mm,8mm; 24mm,0mm,6mm; 28mm,0mm,0mm; 24mm,0mm,-6mm; 0mm,0mm,-8mm; -24mm,0mm,-6mm
+row start = copy pad; 1,1,1; sack.right.x,sack.right.y,sack.right.z+4mm
+row rise = copy pad; 1,1,1; 56mm,372mm,-133mm
+row curve = copy pad; 1.1,1,1; 64mm,331mm,-177mm
+row mid = copy pad; 1,1,1; 75mm,242mm,-200mm
+row base = copy pad; 0.76,1,1; 89mm,158mm,-182mm
+row end = copy pad; 0.59,1,1; 95mm,144mm,-171mm
+part straps nylon = skin closed,3,start,rise,curve,mid,base,end | mirror x
+part web bound = tape straps,0.75,0.03,0.75,0.96,19mm,1.5mm,80
+part webL bound = tape straps_mirror,0.75,0.03,0.75,0.96,19mm,1.5mm,80
+part buckle zip = box 42mm,17mm,20mm,3mm | at 95mm,136mm,-171mm | mirror x
+anchor mount = sack.footR.x,sack.footR.y,sack.footR.z
+anchor clasp = 95mm,144mm,-171mm
+part adjust nylon = beam mount,clasp,y,25mm,4mm,1mm | mirror x
+part handle nylon = sweep 8mm,(sack.gripL.x,sack.gripL.y,sack.gripL.z),(sack.gripL.x,509mm,-86mm),(sack.gripR.x,509mm,-86mm),(sack.gripR.x,sack.gripR.y,sack.gripR.z)
