@@ -1,0 +1,13 @@
+model WaveSection
+control count = 6
+range count = 3, 8
+param width = 120mm
+param thickness = 3mm
+param amplitude = 5mm + 1mm*seeded(173)
+function wave w:length h:length a:length n:scalar -> section = for k in 96; let t:scalar ifpos(47.5-k,k/47,(95-k)/47); let x:length w*(t-0.5); let side:length ifpos(47.5-k,h/2,0mm-h/2); let y:length a*cos(360deg*n*t) + side; yield rotate(x,y,4deg)
+section flute = wave(width,thickness,amplitude,count)
+path bend = (0mm,0mm,0mm), spline (0mm,50mm,0mm) (0mm,90mm,40mm) (0mm,140mm,40mm)
+paint panel_finish = 0.15,0.42,0.55,0.2,0.35
+paint sweep_finish = 0.72,0.36,0.13,0.5,0.3
+part panel panel_finish = extrude flute,140mm | offset -100mm,0mm,0mm
+part curved sweep_finish = sweep flute,bend | offset 100mm,0mm,0mm
