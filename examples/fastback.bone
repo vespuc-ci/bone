@@ -1,0 +1,131 @@
+model Strada
+# Rear axle is the datum. The cowl and front clip travel with the front axle.
+control wheelbase = 2640mm
+range wheelbase = 2550mm,2790mm
+param stretchX = wheelbase-2640mm
+paint coach = 0.46,0.058,0.018,0.44,0.23
+paint graphite = 0.021,0.026,0.033,0.48,0.32
+paint tyre = 0.012,0.014,0.016,0,0.64
+paint alloy = 0.55,0.59,0.64,0.86,0.25
+paint chrome = 0.84,0.87,0.89,0.95,0.15
+paint lens = 0.75,0.91,1,0.24,0.12
+paint glass = 0.023,0.053,0.075,0.47,0.13
+paint stop = 0.66,0.008,0.004,0.22,0.18
+paint amber = 0.98,0.32,0.014,0.19,0.23
+
+# Cross-car stations. The lower return climbs over each tyre, then drops to the sill.
+row station0 = -820mm,300mm,0mm; -820mm,300mm,657mm; -820mm,313mm,711mm; -820mm,428.8mm,727mm; -820mm,658.4mm,737mm; -820mm,793mm,743mm; -820mm,837mm,716mm; -820mm,860mm,634mm; -820mm,852mm,512mm; -820mm,851mm,0mm; -820mm,852mm,-512mm; -820mm,860mm,-634mm; -820mm,837mm,-716mm; -820mm,793mm,-743mm; -820mm,658.4mm,-737mm; -820mm,428.8mm,-727mm; -820mm,313mm,-711mm; -820mm,300mm,-657mm
+row station1 = -808mm,239mm,0mm; -808mm,239mm,724mm; -808mm,252mm,778mm; -808mm,390.11mm,794mm; -808mm,659.48mm,804mm; -808mm,829mm,810mm; -808mm,873mm,783mm; -808mm,896mm,701mm; -808mm,888mm,579mm; -808mm,887mm,0mm; -808mm,888mm,-579mm; -808mm,896mm,-701mm; -808mm,873mm,-783mm; -808mm,829mm,-810mm; -808mm,659.48mm,-804mm; -808mm,390.11mm,-794mm; -808mm,252mm,-778mm; -808mm,239mm,-724mm
+row station2 = -735mm,211mm,0mm; -735mm,211mm,783mm; -735mm,224mm,837mm; -735mm,372.92mm,853mm; -735mm,661.56mm,863mm; -735mm,848mm,869mm; -735mm,892mm,842mm; -735mm,915mm,760mm; -735mm,907mm,638mm; -735mm,906mm,0mm; -735mm,907mm,-638mm; -735mm,915mm,-760mm; -735mm,892mm,-842mm; -735mm,848mm,-869mm; -735mm,661.56mm,-863mm; -735mm,372.92mm,-853mm; -735mm,224mm,-837mm; -735mm,211mm,-783mm
+row station3 = -515mm,185mm,0mm; -515mm,185mm,828mm; -515mm,198mm,882mm; -515mm,357.96mm,898mm; -515mm,666.28mm,908mm; -515mm,870mm,914mm; -515mm,914mm,887mm; -515mm,937mm,805mm; -515mm,929mm,683mm; -515mm,928mm,0mm; -515mm,929mm,-683mm; -515mm,937mm,-805mm; -515mm,914mm,-887mm; -515mm,870mm,-914mm; -515mm,666.28mm,-908mm; -515mm,357.96mm,-898mm; -515mm,198mm,-882mm; -515mm,185mm,-828mm
+row station4 = -405mm,182mm,0mm; -405mm,182mm,817.7mm; -405mm,195mm,871.7mm; -405mm,356.11mm,887.7mm; -405mm,666.48mm,897.7mm; -405mm,872mm,903.7mm; -405mm,916mm,876.7mm; -405mm,939mm,794.7mm; -405mm,931mm,672.7mm; -405mm,930mm,0mm; -405mm,931mm,-672.7mm; -405mm,939mm,-794.7mm; -405mm,916mm,-876.7mm; -405mm,872mm,-903.7mm; -405mm,666.48mm,-897.7mm; -405mm,356.11mm,-887.7mm; -405mm,195mm,-871.7mm; -405mm,182mm,-817.7mm
+row station5 = -385mm,321mm,0mm; -385mm,321mm,818.9mm; -385mm,334mm,872.9mm; -385mm,463.14mm,888.9mm; -385mm,716.52mm,898.9mm; -385mm,872mm,904.9mm; -385mm,916mm,877.9mm; -385mm,939mm,795.9mm; -385mm,931mm,673.9mm; -385mm,930mm,0mm; -385mm,931mm,-673.9mm; -385mm,939mm,-795.9mm; -385mm,916mm,-877.9mm; -385mm,872mm,-904.9mm; -385mm,716.52mm,-898.9mm; -385mm,463.14mm,-888.9mm; -385mm,334mm,-872.9mm; -385mm,321mm,-818.9mm
+row station6 = -359mm,478mm,0mm; -359mm,478mm,820.46mm; -359mm,491mm,874.46mm; -359mm,584.03mm,890.46mm; -359mm,773.04mm,900.46mm; -359mm,872mm,906.46mm; -359mm,916mm,879.46mm; -359mm,939mm,797.46mm; -359mm,931mm,675.46mm; -359mm,930mm,0mm; -359mm,931mm,-675.46mm; -359mm,939mm,-797.46mm; -359mm,916mm,-879.46mm; -359mm,872mm,-906.46mm; -359mm,773.04mm,-900.46mm; -359mm,584.03mm,-890.46mm; -359mm,491mm,-874.46mm; -359mm,478mm,-820.46mm
+row station7 = -278mm,600mm,0mm; -278mm,600mm,825.32mm; -278mm,613mm,879.32mm; -278mm,677.97mm,895.32mm; -278mm,816.96mm,905.32mm; -278mm,872mm,911.32mm; -278mm,916mm,884.32mm; -278mm,939mm,802.32mm; -278mm,931mm,680.32mm; -278mm,930mm,0mm; -278mm,931mm,-680.32mm; -278mm,939mm,-802.32mm; -278mm,916mm,-884.32mm; -278mm,872mm,-911.32mm; -278mm,816.96mm,-905.32mm; -278mm,677.97mm,-895.32mm; -278mm,613mm,-879.32mm; -278mm,600mm,-825.32mm
+row station8 = -150mm,687mm,0mm; -150mm,687mm,833mm; -150mm,700mm,887mm; -150mm,744.96mm,903mm; -150mm,848.28mm,913mm; -150mm,872mm,919mm; -150mm,916mm,892mm; -150mm,939mm,810mm; -150mm,931mm,688mm; -150mm,930mm,0mm; -150mm,931mm,-688mm; -150mm,939mm,-810mm; -150mm,916mm,-892mm; -150mm,872mm,-919mm; -150mm,848.28mm,-913mm; -150mm,744.96mm,-903mm; -150mm,700mm,-887mm; -150mm,687mm,-833mm
+row station9 = 0mm,717mm,0mm; 0mm,717mm,842mm; 0mm,730mm,896mm; 0mm,768.06mm,912mm; 0mm,859.08mm,922mm; 0mm,872mm,928mm; 0mm,916mm,901mm; 0mm,939mm,819mm; 0mm,931mm,697mm; 0mm,930mm,0mm; 0mm,931mm,-697mm; 0mm,939mm,-819mm; 0mm,916mm,-901mm; 0mm,872mm,-928mm; 0mm,859.08mm,-922mm; 0mm,768.06mm,-912mm; 0mm,730mm,-896mm; 0mm,717mm,-842mm
+row station10 = 150mm,687mm,0mm; 150mm,687mm,833mm; 150mm,700mm,887mm; 150mm,744.96mm,903mm; 150mm,848.28mm,913mm; 150mm,872mm,919mm; 150mm,916mm,892mm; 150mm,939mm,810mm; 150mm,931mm,688mm; 150mm,930mm,0mm; 150mm,931mm,-688mm; 150mm,939mm,-810mm; 150mm,916mm,-892mm; 150mm,872mm,-919mm; 150mm,848.28mm,-913mm; 150mm,744.96mm,-903mm; 150mm,700mm,-887mm; 150mm,687mm,-833mm
+row station11 = 278mm,600mm,0mm; 278mm,600mm,825.32mm; 278mm,613mm,879.32mm; 278mm,677.97mm,895.32mm; 278mm,816.96mm,905.32mm; 278mm,872mm,911.32mm; 278mm,916mm,884.32mm; 278mm,939mm,802.32mm; 278mm,931mm,680.32mm; 278mm,930mm,0mm; 278mm,931mm,-680.32mm; 278mm,939mm,-802.32mm; 278mm,916mm,-884.32mm; 278mm,872mm,-911.32mm; 278mm,816.96mm,-905.32mm; 278mm,677.97mm,-895.32mm; 278mm,613mm,-879.32mm; 278mm,600mm,-825.32mm
+row station12 = 359mm,478mm,0mm; 359mm,478mm,820.46mm; 359mm,491mm,874.46mm; 359mm,584.03mm,890.46mm; 359mm,773.04mm,900.46mm; 359mm,872mm,906.46mm; 359mm,916mm,879.46mm; 359mm,939mm,797.46mm; 359mm,931mm,675.46mm; 359mm,930mm,0mm; 359mm,931mm,-675.46mm; 359mm,939mm,-797.46mm; 359mm,916mm,-879.46mm; 359mm,872mm,-906.46mm; 359mm,773.04mm,-900.46mm; 359mm,584.03mm,-890.46mm; 359mm,491mm,-874.46mm; 359mm,478mm,-820.46mm
+row station13 = 385mm,321mm,0mm; 385mm,321mm,818.9mm; 385mm,334mm,872.9mm; 385mm,463.14mm,888.9mm; 385mm,716.52mm,898.9mm; 385mm,872mm,904.9mm; 385mm,916mm,877.9mm; 385mm,939mm,795.9mm; 385mm,931mm,673.9mm; 385mm,930mm,0mm; 385mm,931mm,-673.9mm; 385mm,939mm,-795.9mm; 385mm,916mm,-877.9mm; 385mm,872mm,-904.9mm; 385mm,716.52mm,-898.9mm; 385mm,463.14mm,-888.9mm; 385mm,334mm,-872.9mm; 385mm,321mm,-818.9mm
+row station14 = 405mm,182mm,0mm; 405mm,182mm,817.7mm; 405mm,195mm,871.7mm; 405mm,356.11mm,887.7mm; 405mm,666.48mm,897.7mm; 405mm,872mm,903.7mm; 405mm,916mm,876.7mm; 405mm,939mm,794.7mm; 405mm,931mm,672.7mm; 405mm,930mm,0mm; 405mm,931mm,-672.7mm; 405mm,939mm,-794.7mm; 405mm,916mm,-876.7mm; 405mm,872mm,-903.7mm; 405mm,666.48mm,-897.7mm; 405mm,356.11mm,-887.7mm; 405mm,195mm,-871.7mm; 405mm,182mm,-817.7mm
+row station15 = 520mm,158mm,0mm; 520mm,158mm,810mm; 520mm,171mm,864mm; 520mm,333.26mm,880mm; 520mm,645.68mm,890mm; 520mm,853mm,896mm; 520mm,897mm,869mm; 520mm,920mm,787mm; 520mm,912mm,665mm; 520mm,911mm,0mm; 520mm,912mm,-665mm; 520mm,920mm,-787mm; 520mm,897mm,-869mm; 520mm,853mm,-896mm; 520mm,645.68mm,-890mm; 520mm,333.26mm,-880mm; 520mm,171mm,-864mm; 520mm,158mm,-810mm
+row station16 = 900mm,155mm,0mm; 900mm,155mm,804mm; 900mm,168mm,858mm; 900mm,326.12mm,874mm; 900mm,631.16mm,884mm; 900mm,832mm,890mm; 900mm,876mm,863mm; 900mm,899mm,781mm; 900mm,891mm,659mm; 900mm,890mm,0mm; 900mm,891mm,-659mm; 900mm,899mm,-781mm; 900mm,876mm,-863mm; 900mm,832mm,-890mm; 900mm,631.16mm,-884mm; 900mm,326.12mm,-874mm; 900mm,168mm,-858mm; 900mm,155mm,-804mm
+row station17 = 1660mm,155mm,0mm; 1660mm,155mm,804mm; 1660mm,168mm,858mm; 1660mm,322.67mm,874mm; 1660mm,621.56mm,884mm; 1660mm,817mm,890mm; 1660mm,861mm,863mm; 1660mm,884mm,781mm; 1660mm,876mm,659mm; 1660mm,875mm,0mm; 1660mm,876mm,-659mm; 1660mm,884mm,-781mm; 1660mm,861mm,-863mm; 1660mm,817mm,-890mm; 1660mm,621.56mm,-884mm; 1660mm,322.67mm,-874mm; 1660mm,168mm,-858mm; 1660mm,155mm,-804mm
+row station18 = 2110mm+stretchX,158mm,0mm; 2110mm+stretchX,158mm,814mm; 2110mm+stretchX,171mm,868mm; 2110mm+stretchX,321.3mm,884mm; 2110mm+stretchX,612.4mm,894mm; 2110mm+stretchX,801mm,900mm; 2110mm+stretchX,845mm,873mm; 2110mm+stretchX,868mm,791mm; 2110mm+stretchX,860mm,669mm; 2110mm+stretchX,859mm,0mm; 2110mm+stretchX,860mm,-669mm; 2110mm+stretchX,868mm,-791mm; 2110mm+stretchX,845mm,-873mm; 2110mm+stretchX,801mm,-900mm; 2110mm+stretchX,612.4mm,-894mm; 2110mm+stretchX,321.3mm,-884mm; 2110mm+stretchX,171mm,-868mm; 2110mm+stretchX,158mm,-814mm
+row station19 = 2235mm+stretchX,182mm,0mm; 2235mm+stretchX,182mm,817.7mm; 2235mm+stretchX,195mm,871.7mm; 2235mm+stretchX,335.87mm,887.7mm; 2235mm+stretchX,610.16mm,897.7mm; 2235mm+stretchX,784mm,903.7mm; 2235mm+stretchX,828mm,876.7mm; 2235mm+stretchX,851mm,794.7mm; 2235mm+stretchX,843mm,672.7mm; 2235mm+stretchX,842mm,0mm; 2235mm+stretchX,843mm,-672.7mm; 2235mm+stretchX,851mm,-794.7mm; 2235mm+stretchX,828mm,-876.7mm; 2235mm+stretchX,784mm,-903.7mm; 2235mm+stretchX,610.16mm,-897.7mm; 2235mm+stretchX,335.87mm,-887.7mm; 2235mm+stretchX,195mm,-871.7mm; 2235mm+stretchX,182mm,-817.7mm
+row station20 = 2255mm+stretchX,321mm,0mm; 2255mm+stretchX,321mm,818.9mm; 2255mm+stretchX,334mm,872.9mm; 2255mm+stretchX,442.9mm,888.9mm; 2255mm+stretchX,660.2mm,898.9mm; 2255mm+stretchX,784mm,904.9mm; 2255mm+stretchX,828mm,877.9mm; 2255mm+stretchX,851mm,795.9mm; 2255mm+stretchX,843mm,673.9mm; 2255mm+stretchX,842mm,0mm; 2255mm+stretchX,843mm,-673.9mm; 2255mm+stretchX,851mm,-795.9mm; 2255mm+stretchX,828mm,-877.9mm; 2255mm+stretchX,784mm,-904.9mm; 2255mm+stretchX,660.2mm,-898.9mm; 2255mm+stretchX,442.9mm,-888.9mm; 2255mm+stretchX,334mm,-872.9mm; 2255mm+stretchX,321mm,-818.9mm
+row station21 = 2281mm+stretchX,478mm,0mm; 2281mm+stretchX,478mm,820.46mm; 2281mm+stretchX,491mm,874.46mm; 2281mm+stretchX,563.79mm,890.46mm; 2281mm+stretchX,716.72mm,900.46mm; 2281mm+stretchX,784mm,906.46mm; 2281mm+stretchX,828mm,879.46mm; 2281mm+stretchX,851mm,797.46mm; 2281mm+stretchX,843mm,675.46mm; 2281mm+stretchX,842mm,0mm; 2281mm+stretchX,843mm,-675.46mm; 2281mm+stretchX,851mm,-797.46mm; 2281mm+stretchX,828mm,-879.46mm; 2281mm+stretchX,784mm,-906.46mm; 2281mm+stretchX,716.72mm,-900.46mm; 2281mm+stretchX,563.79mm,-890.46mm; 2281mm+stretchX,491mm,-874.46mm; 2281mm+stretchX,478mm,-820.46mm
+row station22 = 2362mm+stretchX,600mm,0mm; 2362mm+stretchX,600mm,825.32mm; 2362mm+stretchX,613mm,879.32mm; 2362mm+stretchX,657.73mm,895.32mm; 2362mm+stretchX,760.64mm,905.32mm; 2362mm+stretchX,784mm,911.32mm; 2362mm+stretchX,828mm,884.32mm; 2362mm+stretchX,851mm,802.32mm; 2362mm+stretchX,843mm,680.32mm; 2362mm+stretchX,842mm,0mm; 2362mm+stretchX,843mm,-680.32mm; 2362mm+stretchX,851mm,-802.32mm; 2362mm+stretchX,828mm,-884.32mm; 2362mm+stretchX,784mm,-911.32mm; 2362mm+stretchX,760.64mm,-905.32mm; 2362mm+stretchX,657.73mm,-895.32mm; 2362mm+stretchX,613mm,-879.32mm; 2362mm+stretchX,600mm,-825.32mm
+row station23 = 2490mm+stretchX,687mm,0mm; 2490mm+stretchX,687mm,833mm; 2490mm+stretchX,700mm,887mm; 2490mm+stretchX,724.72mm,903mm; 2490mm+stretchX,791.96mm,913mm; 2490mm+stretchX,784mm,919mm; 2490mm+stretchX,828mm,892mm; 2490mm+stretchX,851mm,810mm; 2490mm+stretchX,843mm,688mm; 2490mm+stretchX,842mm,0mm; 2490mm+stretchX,843mm,-688mm; 2490mm+stretchX,851mm,-810mm; 2490mm+stretchX,828mm,-892mm; 2490mm+stretchX,784mm,-919mm; 2490mm+stretchX,791.96mm,-913mm; 2490mm+stretchX,724.72mm,-903mm; 2490mm+stretchX,700mm,-887mm; 2490mm+stretchX,687mm,-833mm
+row station24 = 2640mm+stretchX,717mm,0mm; 2640mm+stretchX,717mm,842mm; 2640mm+stretchX,730mm,896mm; 2640mm+stretchX,747.82mm,912mm; 2640mm+stretchX,802.76mm,922mm; 2640mm+stretchX,784mm,928mm; 2640mm+stretchX,828mm,901mm; 2640mm+stretchX,851mm,819mm; 2640mm+stretchX,843mm,697mm; 2640mm+stretchX,842mm,0mm; 2640mm+stretchX,843mm,-697mm; 2640mm+stretchX,851mm,-819mm; 2640mm+stretchX,828mm,-901mm; 2640mm+stretchX,784mm,-928mm; 2640mm+stretchX,802.76mm,-922mm; 2640mm+stretchX,747.82mm,-912mm; 2640mm+stretchX,730mm,-896mm; 2640mm+stretchX,717mm,-842mm
+row station25 = 2790mm+stretchX,687mm,0mm; 2790mm+stretchX,687mm,833mm; 2790mm+stretchX,700mm,887mm; 2790mm+stretchX,724.72mm,903mm; 2790mm+stretchX,791.96mm,913mm; 2790mm+stretchX,784mm,919mm; 2790mm+stretchX,828mm,892mm; 2790mm+stretchX,851mm,810mm; 2790mm+stretchX,843mm,688mm; 2790mm+stretchX,842mm,0mm; 2790mm+stretchX,843mm,-688mm; 2790mm+stretchX,851mm,-810mm; 2790mm+stretchX,828mm,-892mm; 2790mm+stretchX,784mm,-919mm; 2790mm+stretchX,791.96mm,-913mm; 2790mm+stretchX,724.72mm,-903mm; 2790mm+stretchX,700mm,-887mm; 2790mm+stretchX,687mm,-833mm
+row station26 = 2918mm+stretchX,600mm,0mm; 2918mm+stretchX,600mm,825.32mm; 2918mm+stretchX,613mm,879.32mm; 2918mm+stretchX,657.73mm,895.32mm; 2918mm+stretchX,760.64mm,905.32mm; 2918mm+stretchX,784mm,911.32mm; 2918mm+stretchX,828mm,884.32mm; 2918mm+stretchX,851mm,802.32mm; 2918mm+stretchX,843mm,680.32mm; 2918mm+stretchX,842mm,0mm; 2918mm+stretchX,843mm,-680.32mm; 2918mm+stretchX,851mm,-802.32mm; 2918mm+stretchX,828mm,-884.32mm; 2918mm+stretchX,784mm,-911.32mm; 2918mm+stretchX,760.64mm,-905.32mm; 2918mm+stretchX,657.73mm,-895.32mm; 2918mm+stretchX,613mm,-879.32mm; 2918mm+stretchX,600mm,-825.32mm
+row station27 = 2999mm+stretchX,478mm,0mm; 2999mm+stretchX,478mm,820.46mm; 2999mm+stretchX,491mm,874.46mm; 2999mm+stretchX,563.79mm,890.46mm; 2999mm+stretchX,716.72mm,900.46mm; 2999mm+stretchX,784mm,906.46mm; 2999mm+stretchX,828mm,879.46mm; 2999mm+stretchX,851mm,797.46mm; 2999mm+stretchX,843mm,675.46mm; 2999mm+stretchX,842mm,0mm; 2999mm+stretchX,843mm,-675.46mm; 2999mm+stretchX,851mm,-797.46mm; 2999mm+stretchX,828mm,-879.46mm; 2999mm+stretchX,784mm,-906.46mm; 2999mm+stretchX,716.72mm,-900.46mm; 2999mm+stretchX,563.79mm,-890.46mm; 2999mm+stretchX,491mm,-874.46mm; 2999mm+stretchX,478mm,-820.46mm
+row station28 = 3025mm+stretchX,321mm,0mm; 3025mm+stretchX,321mm,818.9mm; 3025mm+stretchX,334mm,872.9mm; 3025mm+stretchX,442.9mm,888.9mm; 3025mm+stretchX,660.2mm,898.9mm; 3025mm+stretchX,784mm,904.9mm; 3025mm+stretchX,828mm,877.9mm; 3025mm+stretchX,851mm,795.9mm; 3025mm+stretchX,843mm,673.9mm; 3025mm+stretchX,842mm,0mm; 3025mm+stretchX,843mm,-673.9mm; 3025mm+stretchX,851mm,-795.9mm; 3025mm+stretchX,828mm,-877.9mm; 3025mm+stretchX,784mm,-904.9mm; 3025mm+stretchX,660.2mm,-898.9mm; 3025mm+stretchX,442.9mm,-888.9mm; 3025mm+stretchX,334mm,-872.9mm; 3025mm+stretchX,321mm,-818.9mm
+row station29 = 3045mm+stretchX,182mm,0mm; 3045mm+stretchX,182mm,817.7mm; 3045mm+stretchX,195mm,871.7mm; 3045mm+stretchX,335.87mm,887.7mm; 3045mm+stretchX,610.16mm,897.7mm; 3045mm+stretchX,784mm,903.7mm; 3045mm+stretchX,828mm,876.7mm; 3045mm+stretchX,851mm,794.7mm; 3045mm+stretchX,843mm,672.7mm; 3045mm+stretchX,842mm,0mm; 3045mm+stretchX,843mm,-672.7mm; 3045mm+stretchX,851mm,-794.7mm; 3045mm+stretchX,828mm,-876.7mm; 3045mm+stretchX,784mm,-903.7mm; 3045mm+stretchX,610.16mm,-897.7mm; 3045mm+stretchX,335.87mm,-887.7mm; 3045mm+stretchX,195mm,-871.7mm; 3045mm+stretchX,182mm,-817.7mm
+row station30 = 3150mm+stretchX,190mm,0mm; 3150mm+stretchX,190mm,807mm; 3150mm+stretchX,203mm,861mm; 3150mm+stretchX,333.75mm,877mm; 3150mm+stretchX,590mm,887mm; 3150mm+stretchX,748mm,893mm; 3150mm+stretchX,792mm,866mm; 3150mm+stretchX,815mm,784mm; 3150mm+stretchX,807mm,662mm; 3150mm+stretchX,806mm,0mm; 3150mm+stretchX,807mm,-662mm; 3150mm+stretchX,815mm,-784mm; 3150mm+stretchX,792mm,-866mm; 3150mm+stretchX,748mm,-893mm; 3150mm+stretchX,590mm,-887mm; 3150mm+stretchX,333.75mm,-877mm; 3150mm+stretchX,203mm,-861mm; 3150mm+stretchX,190mm,-807mm
+row station31 = 3350mm+stretchX,206mm,0mm; 3350mm+stretchX,206mm,763mm; 3350mm+stretchX,219mm,817mm; 3350mm+stretchX,330.66mm,833mm; 3350mm+stretchX,552.88mm,843mm; 3350mm+stretchX,681mm,849mm; 3350mm+stretchX,725mm,822mm; 3350mm+stretchX,748mm,740mm; 3350mm+stretchX,740mm,618mm; 3350mm+stretchX,739mm,0mm; 3350mm+stretchX,740mm,-618mm; 3350mm+stretchX,748mm,-740mm; 3350mm+stretchX,725mm,-822mm; 3350mm+stretchX,681mm,-849mm; 3350mm+stretchX,552.88mm,-843mm; 3350mm+stretchX,330.66mm,-833mm; 3350mm+stretchX,219mm,-817mm; 3350mm+stretchX,206mm,-763mm
+row station32 = 3420mm+stretchX,230mm,0mm; 3420mm+stretchX,230mm,713mm; 3420mm+stretchX,243mm,767mm; 3420mm+stretchX,332.81mm,783mm; 3420mm+stretchX,516.08mm,793mm; 3420mm+stretchX,610mm,799mm; 3420mm+stretchX,654mm,772mm; 3420mm+stretchX,677mm,690mm; 3420mm+stretchX,669mm,568mm; 3420mm+stretchX,668mm,0mm; 3420mm+stretchX,669mm,-568mm; 3420mm+stretchX,677mm,-690mm; 3420mm+stretchX,654mm,-772mm; 3420mm+stretchX,610mm,-799mm; 3420mm+stretchX,516.08mm,-793mm; 3420mm+stretchX,332.81mm,-783mm; 3420mm+stretchX,243mm,-767mm; 3420mm+stretchX,230mm,-713mm
+row station33 = 3438mm+stretchX,281mm,0mm; 3438mm+stretchX,281mm,638mm; 3438mm+stretchX,294mm,692mm; 3438mm+stretchX,358.97mm,708mm; 3438mm+stretchX,497.96mm,718mm; 3438mm+stretchX,553mm,724mm; 3438mm+stretchX,597mm,697mm; 3438mm+stretchX,620mm,615mm; 3438mm+stretchX,612mm,493mm; 3438mm+stretchX,611mm,0mm; 3438mm+stretchX,612mm,-493mm; 3438mm+stretchX,620mm,-615mm; 3438mm+stretchX,597mm,-697mm; 3438mm+stretchX,553mm,-724mm; 3438mm+stretchX,497.96mm,-718mm; 3438mm+stretchX,358.97mm,-708mm; 3438mm+stretchX,294mm,-692mm; 3438mm+stretchX,281mm,-638mm
+# Travel towards the tail for outward normals. Tape v=0 is the nose.
+part body coach = skin closed,2,station33,station32,station31,station30,station29,station28,station27,station26,station25,station24,station23,station22,station21,station20,station19,station18,station17,station16,station15,station14,station13,station12,station11,station10,station9,station8,station7,station6,station5,station4,station3,station2,station1,station0
+part swage0 coach = tape body,0.277778,0.03,0.277778,0.96,12mm,4mm,96
+part cut0_0 tyre = tape body,0.111111,0.539,0.388889,0.529,6mm,1.8mm,96
+part cut0_1 tyre = tape body,0.111111,0.455,0.388889,0.46,6mm,1.8mm,96
+part rocker0 graphite = tape body,0.133333,0.545,0.133333,0.455,64mm,5mm,96
+part pull0 chrome = tape body,0.269444,0.52,0.269444,0.51,26mm,12mm,96
+part hood0 tyre = tape body,0.444444,0.36,0.463889,0.05,5mm,2mm,96
+part swage1 coach = tape body,0.722222,0.03,0.722222,0.96,12mm,4mm,96
+part cut1_0 tyre = tape body,0.888889,0.539,0.611111,0.529,6mm,1.8mm,96
+part cut1_1 tyre = tape body,0.888889,0.455,0.611111,0.46,6mm,1.8mm,96
+part rocker1 graphite = tape body,0.866667,0.545,0.866667,0.455,64mm,5mm,96
+part pull1 chrome = tape body,0.730556,0.52,0.730556,0.51,26mm,12mm,96
+part hood1 tyre = tape body,0.555556,0.36,0.536111,0.05,5mm,2mm,96
+
+# Tinted greenhouse with a painted roof, rear sail, pillars and brightwork.
+row rail0 = -528mm,715mm,0mm; -528mm,715mm,682mm; -528mm,746mm,712mm; -528mm,810mm,661mm; -528mm,860mm,586mm; -528mm,899mm,543mm; -528mm,909mm,420mm; -528mm,918mm,0mm; -528mm,909mm,-420mm; -528mm,899mm,-543mm; -528mm,860mm,-586mm; -528mm,810mm,-661mm; -528mm,746mm,-712mm; -528mm,715mm,-682mm
+row rail1 = -374mm,715mm,0mm; -374mm,715mm,735mm; -374mm,746mm,765mm; -374mm,897.76mm,714mm; -374mm,933mm,639mm; -374mm,972mm,596mm; -374mm,982mm,473mm; -374mm,991mm,0mm; -374mm,982mm,-473mm; -374mm,972mm,-596mm; -374mm,933mm,-639mm; -374mm,897.76mm,-714mm; -374mm,746mm,-765mm; -374mm,715mm,-735mm
+row rail2 = 98mm,715mm,0mm; 98mm,715mm,762mm; 98mm,746mm,792mm; 98mm,991.36mm,741mm; 98mm,1128mm,666mm; 98mm,1167mm,623mm; 98mm,1177mm,500mm; 98mm,1186mm,0mm; 98mm,1177mm,-500mm; 98mm,1167mm,-623mm; 98mm,1128mm,-666mm; 98mm,991.36mm,-741mm; 98mm,746mm,-792mm; 98mm,715mm,-762mm
+row rail3 = 462mm,715mm,0mm; 462mm,715mm,768mm; 462mm,746mm,798mm; 462mm,1057.6mm,747mm; 462mm,1266mm,672mm; 462mm,1305mm,629mm; 462mm,1315mm,506mm; 462mm,1324mm,0mm; 462mm,1315mm,-506mm; 462mm,1305mm,-629mm; 462mm,1266mm,-672mm; 462mm,1057.6mm,-747mm; 462mm,746mm,-798mm; 462mm,715mm,-768mm
+row rail4 = 730mm,715mm,0mm; 730mm,715mm,772mm; 730mm,746mm,802mm; 730mm,1078.24mm,751mm; 730mm,1309mm,676mm; 730mm,1348mm,633mm; 730mm,1358mm,510mm; 730mm,1367mm,0mm; 730mm,1358mm,-510mm; 730mm,1348mm,-633mm; 730mm,1309mm,-676mm; 730mm,1078.24mm,-751mm; 730mm,746mm,-802mm; 730mm,715mm,-772mm
+row rail5 = 1180mm,715mm,0mm; 1180mm,715mm,771mm; 1180mm,746mm,801mm; 1180mm,1074.4mm,750mm; 1180mm,1301mm,675mm; 1180mm,1340mm,632mm; 1180mm,1350mm,509mm; 1180mm,1359mm,0mm; 1180mm,1350mm,-509mm; 1180mm,1340mm,-632mm; 1180mm,1301mm,-675mm; 1180mm,1074.4mm,-750mm; 1180mm,746mm,-801mm; 1180mm,715mm,-771mm
+row rail6 = 1420mm,715mm,0mm; 1420mm,715mm,767mm; 1420mm,746mm,797mm; 1420mm,1051.36mm,746mm; 1420mm,1253mm,671mm; 1420mm,1292mm,628mm; 1420mm,1302mm,505mm; 1420mm,1311mm,0mm; 1420mm,1302mm,-505mm; 1420mm,1292mm,-628mm; 1420mm,1253mm,-671mm; 1420mm,1051.36mm,-746mm; 1420mm,746mm,-797mm; 1420mm,715mm,-767mm
+row rail7 = 1740mm,715mm,0mm; 1740mm,715mm,756mm; 1740mm,746mm,786mm; 1740mm,961.6mm,735mm; 1740mm,1066mm,660mm; 1740mm,1105mm,617mm; 1740mm,1115mm,494mm; 1740mm,1124mm,0mm; 1740mm,1115mm,-494mm; 1740mm,1105mm,-617mm; 1740mm,1066mm,-660mm; 1740mm,961.6mm,-735mm; 1740mm,746mm,-786mm; 1740mm,715mm,-756mm
+row rail8 = 2020mm+stretchX,715mm,0mm; 2020mm+stretchX,715mm,734mm; 2020mm+stretchX,746mm,764mm; 2020mm+stretchX,813mm,713mm; 2020mm+stretchX,864mm,638mm; 2020mm+stretchX,903mm,595mm; 2020mm+stretchX,913mm,472mm; 2020mm+stretchX,922mm,0mm; 2020mm+stretchX,913mm,-472mm; 2020mm+stretchX,903mm,-595mm; 2020mm+stretchX,864mm,-638mm; 2020mm+stretchX,813mm,-713mm; 2020mm+stretchX,746mm,-764mm; 2020mm+stretchX,715mm,-734mm
+row rail9 = 2045mm+stretchX,715mm,0mm; 2045mm+stretchX,715mm,712mm; 2045mm+stretchX,746mm,742mm; 2045mm+stretchX,784mm,691mm; 2045mm+stretchX,811mm,616mm; 2045mm+stretchX,850mm,573mm; 2045mm+stretchX,860mm,450mm; 2045mm+stretchX,869mm,0mm; 2045mm+stretchX,860mm,-450mm; 2045mm+stretchX,850mm,-573mm; 2045mm+stretchX,811mm,-616mm; 2045mm+stretchX,784mm,-691mm; 2045mm+stretchX,746mm,-742mm; 2045mm+stretchX,715mm,-712mm
+part cabin glass = skin closed,3,rail9,rail8,rail7,rail6,rail5,rail4,rail3,rail2,rail1,rail0
+part sail0 coach = tape cabin,0.142857,0.785,0.378571,0.745,124mm,14mm,96
+part post0 graphite = tape cabin,0.142857,0.551,0.378571,0.511,68mm,8mm,96
+part pillar0 coach = tape cabin,0.142857,0.145,0.378571,0.255,79mm,8mm,96
+part drip0 coach = tape cabin,0.337143,0.82,0.337143,0.235,65mm,9mm,96
+part bright0 chrome = tape cabin,0.311429,0.77,0.311429,0.237,11mm,5mm,96
+part sail1 coach = tape cabin,0.857143,0.785,0.621429,0.745,124mm,14mm,96
+part post1 graphite = tape cabin,0.857143,0.551,0.621429,0.511,68mm,8mm,96
+part pillar1 coach = tape cabin,0.857143,0.145,0.621429,0.255,79mm,8mm,96
+part drip1 coach = tape cabin,0.662857,0.82,0.662857,0.235,65mm,9mm,96
+part bright1 chrome = tape cabin,0.688571,0.77,0.688571,0.237,11mm,5mm,96
+row cap3 = 462mm,1240mm,601mm; 462mm,1296mm,663mm; 462mm,1326mm,545mm; 462mm,1335mm,0mm; 462mm,1326mm,-545mm; 462mm,1296mm,-663mm; 462mm,1240mm,-601mm; 462mm,1235mm,0mm
+row cap4 = copy cap3; 1,1,1; 268mm,43mm,0mm
+row cap5 = copy cap3; 1,1,1; 718mm,35mm,0mm
+row cap6 = copy cap3; 1,1,1; 958mm,-13mm,0mm
+# Sink each return into the glass instead of leaving a vertical end face.
+row frontReturn = copy cap6; 1,1,1; 38mm,-45mm,0mm
+row backReturn = copy cap3; 1,1,1; -38mm,-35mm,0mm
+part roof coach = skin closed,3,frontReturn,cap6,cap5,cap4,cap3,backReturn
+part pan graphite = plate wheelbase+260mm,175mm,1220mm,110mm,42mm | at wheelbase/2,167mm,0mm
+part sills graphite = plate wheelbase-780mm,56mm,165mm,52mm,14mm | at wheelbase/2,140mm,827mm | mirror z
+part axle graphite = cylinder 47mm,1550mm | at 0mm,330mm,-775mm | rotate 90deg,0deg,0deg | linear 2,wheelbase,0mm,0mm
+
+# Dished five-spoke rims. Section revolutions leave the centres open.
+section casing = 228mm:-107mm,285mm:-111mm,316mm:-99mm,327mm:-80mm,330mm:-58mm,330mm:58mm,327mm:80mm,316mm:99mm,285mm:111mm,228mm:107mm
+section edgeRing = 213mm:-100mm,234mm:-100mm,234mm:103mm,238mm:111mm,214mm:111mm
+component wheel = frame
+member rubber tyre = revolve casing | at 0mm,-111mm,0mm
+member rim alloy = revolve edgeRing | at 0mm,-100mm,0mm
+member rotor graphite = cylinder 189mm,24mm,4mm | at 0mm,37mm,0mm
+member hub alloy = cylinder 65mm,185mm,10mm | at 0mm,-75mm,0mm
+member badge graphite = cylinder 39mm,7mm,3mm | at 0mm,110mm,0mm
+member caliper stop = plate 62mm,51mm,136mm,27mm,12mm | at 162mm,25mm,0mm
+part wheels graphite = wheel | at 0mm,330mm,776mm | rotate 90deg,0deg,0deg | linear 2,wheelbase,0mm,0mm | mirror z
+part blades0_0 alloy = plate 43mm,176mm,24mm,7mm,4mm | at 0mm,330mm,871mm | arc 5,48mm | mirror z
+part blades0_1 graphite = plate 16mm,156mm,15mm,7mm,4mm | at 0mm,330mm,881mm | arc 5,68mm | mirror z
+part bolts0 chrome = cylinder 7mm,11mm | at 0mm,330mm,886mm | repeat 5 | offset 52mm*cos(i*72deg),52mm*sin(i*72deg),0mm | rotate 90deg,0deg,0deg | mirror z
+part blades1_0 alloy = plate 43mm,176mm,24mm,7mm,4mm | at wheelbase,330mm,871mm | arc 5,48mm | mirror z
+part blades1_1 graphite = plate 16mm,156mm,15mm,7mm,4mm | at wheelbase,330mm,881mm | arc 5,68mm | mirror z
+part bolts1 chrome = cylinder 7mm,11mm | at wheelbase,330mm,886mm | repeat 5 | offset 52mm*cos(i*72deg),52mm*sin(i*72deg),0mm | rotate 90deg,0deg,0deg | mirror z
+
+# Recess-coloured intake, horizontal vanes and twin light signatures.
+part intake graphite = plate 304mm,74mm,1230mm,132mm,28mm | at wheelbase+745mm,418mm,0mm | rotate 0deg,0deg,-90deg
+part vanes alloy = plate 10mm,9mm,1020mm,4mm,2mm | at wheelbase+817mm,322mm,0mm | linear 6,0mm,37mm,0mm
+part lip graphite = plate 295mm,47mm,1610mm,136mm,19mm | at wheelbase+654mm,192mm,0mm
+part pod graphite = plate 124mm,95mm,467mm,60mm,32mm | at wheelbase+712mm,594mm,573mm | rotate 0deg,-14deg,-77deg | mirror z
+part lamps lens = plate 25mm,22mm,390mm,12mm,8mm | at wheelbase+795mm,610mm,590mm | rotate 0deg,-14deg,-77deg | mirror z
+part flash amber = plate 14mm,16mm,204mm,6mm,4mm | at wheelbase+768mm,570mm,675mm | rotate 0deg,-14deg,-77deg | mirror z
+part valance graphite = plate 157mm,53mm,1560mm,70mm,22mm | at -788mm,667mm,0mm | rotate 0deg,0deg,90deg
+part tail stop = plate 41mm,21mm,683mm,19mm,8mm | at -838mm,680mm,401mm | rotate 0deg,0deg,90deg | mirror z
+part exhaust chrome = cylinder 54mm,174mm,9mm | at -859mm,271mm,568mm | rotate 0deg,0deg,-90deg | mirror z
+part bore tyre = cylinder 45mm,5mm | at -862mm,271mm,568mm | rotate 0deg,0deg,-90deg | mirror z
+# Fixed to the 1740mm cabin rail; the roots reach inward through the cabin skin.
+part stalk graphite = sweep 18mm,(1757mm,880mm,690mm),(1719mm,969mm,916mm) | mirror z
+part mirrors coach = plate 129mm,83mm,210mm,63mm,39mm | at 1707mm,951mm,941mm | mirror z
