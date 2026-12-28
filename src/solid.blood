@@ -25,6 +25,11 @@ priv fn geo_vertex(mut m: Mesh, p: Point, n: Point, u: f64, v: f64, sign: f64, d
     vertex(mut m, p, n, UV { u, v, sign }, du)
 }
 
+// Compact changes only angular sampling. Profile rows and path stations stay fixed.
+priv fn geo_segments(full: u64, compact: bool) -> u64 {
+    if compact { full/2 } else { full }
+}
+
 // Flat fan cap in a horizontal plane, centred on the axis. Rim points run
 // counter-clockwise seen from above (+x toward +z). Planar (x,z) UVs keep
 // the cap texel density consistent with the side walls.
@@ -50,7 +55,7 @@ priv fn straddles(a: Point, b: Point, c: Point, d: Point) -> bool {
     cross(edge,sub(c,a)).z*cross(edge,sub(d,a)).z <= 0.0
 }
 
-priv fn revolved(fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+priv fn revolved(fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64, compact: bool) -> Shape fails { Invalid } {
     let n = fields.len()
     if n < 2 || n > 64 { fail problem(line,"revolve requires 2..64 radius:y pairs") }
     let path: Vec<Point> = []
@@ -85,18 +90,18 @@ priv fn revolved(fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64) -> S
             if straddles(a,b,c,d) && straddles(c,d,a,b) { fail problem(line,"revolve: edges $i and $j intersect") }
         }
     }
-    Shape { mesh:geo_turn(path.slice(1,n+1),mat,true),start,end }
+    Shape { mesh:geo_turn(path.slice(1,n+1),mat,true,compact),start,end }
 }
 
 // Retain the original (y, radius) sampling and normals of cylinders and cones.
-priv fn geo_revolve(rows: Vec<(f64, f64)>, mat: u64) -> Mesh {
+priv fn geo_revolve(rows: Vec<(f64, f64)>, mat: u64, compact: bool) -> Mesh {
     let profile: Vec<Point> = []
     for row in rows { profile.push(xyz(row.1,row.0,0.0)) }
-    geo_turn(profile,mat,false)
+    geo_turn(profile,mat,false,compact)
 }
 
-priv fn geo_turn(profile: Vec<Point>, mat: u64, free: bool) -> Mesh {
-    let seg: u64 = if free { 128 } else { 48 }
+priv fn geo_turn(profile: Vec<Point>, mat: u64, free: bool, compact: bool) -> Mesh {
+    let seg = geo_segments(if free { 128 } else { 48 },compact)
     let rows = profile.len()
     let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
     let distance = 0.0
@@ -159,7 +164,7 @@ priv fn geo_box_outline(hx: f64, hz: f64, cr_in: f64) -> Vec<Point> {
     pts
 }
 
-priv fn geo_cylinder_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+priv fn geo_cylinder_mesh(dims: Vec<f64>, mat: u64, compact: bool) -> Mesh fails { Invalid } {
     if dims.len() != 3 {
         fail Invalid { code: "E_GEOMETRY", message: "cylinder: expected [radius, height, bevel]" }
     }
@@ -173,7 +178,7 @@ priv fn geo_cylinder_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
         fail Invalid { code: "E_GEOMETRY", message: "cylinder: bevel $b mm does not fit radius $r mm or height $h mm" }
     }
     if b == 0.0 {
-        geo_revolve([(0.0, r), (h, r)], mat)
+        geo_revolve([(0.0, r), (h, r)], mat, compact)
     } else {
         let rows: Vec<(f64,f64)> = []
         for i in 0..=5 {
@@ -184,11 +189,11 @@ priv fn geo_cylinder_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
             let a = TAU*0.25*(5.0-i.to_f64())/5.0
             rows.push((h-b*(1.0-std.f64.cos(a)),r-b+b*std.f64.sin(a)))
         }
-        geo_revolve(rows,mat)
+        geo_revolve(rows,mat,compact)
     }
 }
 
-priv fn geo_cone_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+priv fn geo_cone_mesh(dims: Vec<f64>, mat: u64, compact: bool) -> Mesh fails { Invalid } {
     if dims.len() != 3 {
         fail Invalid { code: "E_GEOMETRY", message: "cone: expected [baseRadius, topRadius, height]" }
     }
@@ -199,11 +204,11 @@ priv fn geo_cone_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
         fail Invalid { code: "E_GEOMETRY", message: "cone: base radius and height must be positive, top radius non-negative" }
     }
     if top > 0.0 {
-        return geo_revolve([(0.0, base), (h, top)], mat)
+        return geo_revolve([(0.0, base), (h, top)], mat, compact)
     }
     // Apex: one slant-normal vertex per segment, so every fan triangle faces
     // its own shading normals.
-    let seg: u64 = 48
+    let seg = geo_segments(48,compact)
     let ln = length(xyz(base, h, 0.0))
     let nrad = h/ln
     let ny = base/ln
@@ -230,7 +235,7 @@ priv fn geo_cone_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
     mesh
 }
 
-priv fn geo_sphere_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
+priv fn geo_sphere_mesh(dims: Vec<f64>, mat: u64, compact: bool) -> Mesh fails { Invalid } {
     if dims.len() != 1 {
         fail Invalid { code: "E_GEOMETRY", message: "sphere: expected [radius]" }
     }
@@ -238,8 +243,8 @@ priv fn geo_sphere_mesh(dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
     if !geo_fin(r) || r <= 0.0 {
         fail Invalid { code: "E_GEOMETRY", message: "sphere: radius must be positive" }
     }
-    let seg: u64 = 48
-    let lat: u64 = 24
+    let seg = geo_segments(48,compact)
+    let lat = geo_segments(24,compact)
     let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
     let center = xyz(0.0, r, 0.0)
     geo_vertex(mut mesh, xyz(0.0, 0.0, 0.0), mul(UP, -1.0), 0.5, 0.0, -1.0, geo_any_tangent(mul(UP, -1.0)))
@@ -406,16 +411,16 @@ priv fn grid_mesh(grid: Vec<Point>, rows: u64, cols: u64, mat: u64) -> Mesh {
     mesh
 }
 
-priv fn solid(kind: str, dims: Vec<f64>, mat: u64) -> Mesh fails { Invalid } {
-    if kind == "cylinder" { return geo_cylinder_mesh(dims, mat)? }
+priv fn solid(kind: str, dims: Vec<f64>, mat: u64, compact: bool) -> Mesh fails { Invalid } {
+    if kind == "cylinder" { return geo_cylinder_mesh(dims, mat, compact)? }
     if kind == "box" { return geo_box_mesh(dims, mat)? }
-    if kind == "sphere" { return geo_sphere_mesh(dims, mat)? }
-    if kind == "cone" { return geo_cone_mesh(dims, mat)? }
+    if kind == "sphere" { return geo_sphere_mesh(dims, mat, compact)? }
+    if kind == "cone" { return geo_cone_mesh(dims, mat, compact)? }
     fail Invalid { code: "E_GEOMETRY", message: "solid: unknown kind $kind" }
 }
 
 // Capped elliptical loft through increasing-y sections.
-priv fn sections(rings: Vec<Section>, mat: u64) -> Mesh fails { Invalid } {
+priv fn sections(rings: Vec<Section>, mat: u64, compact: bool) -> Mesh fails { Invalid } {
     let rows = rings.len()
     if rows < 2 {
         fail Invalid { code: "E_GEOMETRY", message: "sections: at least two sections required" }
@@ -429,7 +434,7 @@ priv fn sections(rings: Vec<Section>, mat: u64) -> Mesh fails { Invalid } {
             fail Invalid { code: "E_GEOMETRY", message: "sections: y must increase strictly (section $j)" }
         }
     }
-    let seg: u64 = 48
+    let seg = geo_segments(48,compact)
     let grid: Vec<Point> = []
     for j in 0..rows {
         let s = rings[j]
@@ -462,7 +467,7 @@ priv fn geo_cap_frame(mut m: Mesh, center: Point, rim: Vec<Point>, naxis: Point,
 // Sweep a circular section along a 2-point straight or 4-point cubic path.
 // Frames are parallel-transported so the seam does not twist; a bend whose
 // radius of curvature is not larger than the tube radius is rejected.
-priv fn tube(path: Vec<Point>, radius: f64, mat: u64) -> Mesh fails { Invalid } {
+priv fn tube(path: Vec<Point>, radius: f64, mat: u64, compact: bool) -> Mesh fails { Invalid } {
     let n = path.len()
     if n != 2 && n != 4 {
         fail Invalid { code: "E_GEOMETRY", message: "tube: path needs 2 or 4 points, got $n" }
@@ -515,7 +520,7 @@ priv fn tube(path: Vec<Point>, radius: f64, mat: u64) -> Mesh fails { Invalid } 
     // Use every other cubic sample for the ring frames.
     let rings: u64 = if straight { 2 } else { 65 }
     let step: u64 = (samples-1)/(rings-1)
-    let seg: u64 = 32
+    let seg = geo_segments(32,compact)
     let mesh = Mesh { points: [], normals: [], indices: [], uv: [], tangents: [], material: mat }
     let first_n = xyz(0.0, 0.0, 0.0)
     let first_b = xyz(0.0, 0.0, 0.0)

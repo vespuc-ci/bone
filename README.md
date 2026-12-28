@@ -46,6 +46,34 @@ To change several values together, pass up to 16 distinct ID/value pairs from th
 
 A single edit returns `definition_id`; a multi-edit returns `definition_ids` in request order.
 
+## Check a mesh before export
+
+Keep the style fixed. Compare the same [pawn](examples/pawn.bone) at two densities:
+
+```sh
+./out/csbone quality examples/pawn.bone C --contact stem:collar
+./out/csbone quality examples/pawn.bone C --mesh compact --contact stem:collar
+./out/csbone export examples/pawn.bone C out/pawn.glb --mesh compact --max-triangles 4500
+```
+
+`check`, `quality` and `export` default to `--mesh full`. `compact` halves angular samples on cylinders, cones, spheres (also latitude), radius lofts, revolutions and round sweeps. It keeps profile rows, path stations, placements, paints and texture resolution. Other generators stay fixed. Curves can look faceted and tight fits can change: check the chosen mesh. `--max-triangles N` rejects a count above N before baking or publishing, even on a cache hit. It never picks a preset for you. The pawn needs 8,960 or 4,480 triangles; below that, simplify the recipe or raise the limit.
+
+`quality` reports indexed triangles and vertex records without resolving material files. Use `check` separately for materials. Inspect `parts[].guidance` alongside the counts: a boundary may be an intentional opening. `coverage` gives the seam weld tolerance, edge, normal, tangent and corner shading checks. Invalid geometry can still fail before reporting. This is not a self-intersection, printability or appearance guarantee.
+
+`--contact FIRST:SECOND` names one pair expected to touch, using the exact names from `check`. Read `contacts.pairs[0]`, not just the exit code: findings are advisory. Other pairs have no declared intent. An overlap might be a deliberate insertion. `isolated` means a part's bounds are clear of every other part; a bounds gap is only a lower bound. Overlapping bounds alone never establish contact.
+
+For example, save this as `out/joint.bone` and run `./out/csbone quality out/joint.bone C --contact foot:post`. Set `gap` to `-2mm` for overlap, `2mm` for separation, then `0mm` to restore contact.
+
+```text
+model Joint
+param gap = 0mm
+paint enamel = 0.2,0.4,0.5
+part foot enamel = box 40mm,10mm,40mm,0mm
+part post enamel = box 10mm,50mm,10mm,0mm | at foot.end | offset 0mm,gap,0mm
+```
+
+Pair checks use triangle projections (0.01 mm tolerance per axis) and ray parity for containment in apparently closed meshes. A crossing or coincident same-facing area counts as overlap, not a penetration depth. Open surfaces, shared boundaries or exhausted budgets can leave `unchecked` results. The requested pair runs first. Up to 64 pairs are listed, with 65,536 tests per pair and 1,000,000 overall. `unchecked_pairs` includes omitted candidates. Inspect unresolved joints in section; they are not passes.
+
 ## Attach trim and a stud to a shaped panel
 
 Save this as `out/flap.bone`. Change the dent depth from `4mm` to `8mm` and compare the stud's socket in `select` before and after.

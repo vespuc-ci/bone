@@ -24,7 +24,7 @@ priv struct Document {
     controls: Map<str,str> = Map.new(),
     presets: Vec<Preset> = [],
     current_param: str, current_component: str = "",
-    inspect: bool, fields: Vec<Field> = [], constraints: Vec<Constraint> = [],
+    inspect: bool, compact: bool, fields: Vec<Field> = [], constraints: Vec<Constraint> = [],
     styled: Set<str>, simple: bool, vertices: u64 = 0
 }
 
@@ -240,7 +240,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     }
     if kind == "skin" || kind == "pleat" { return fabric(kind,args,doc,vars,mat,line)? }
     if kind == "machine" { return machined(args,vars,mat,line)? }
-    if kind == "revolve" { return revolved(fields,vars,mat,line)? }
+    if kind == "revolve" { return revolved(fields,vars,mat,line,doc.compact)? }
     if kind == "shell" || kind == "form" || kind == "plate" {
         return industrial(kind,fields,vars,mat,line)?
     }
@@ -259,7 +259,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
             if f.starts_with("(") { path.push(triple(tuple_body(f,line)?,vars,1,line)?) }
             else { path.push(point_ref(f,vars,line)?) }
         }
-        return Shape { mesh: tube(path,radius,mat)?, start:path[0], end:path[path.len()-1] }
+        return Shape { mesh: tube(path,radius,mat,doc.compact)?, start:path[0], end:path[path.len()-1] }
     }
     if kind == "loft" {
         if fields.len() < 2 || fields.len() > 64 { fail problem(line,"loft requires 2..64 profile:height pairs") }
@@ -280,7 +280,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
             let y = quantity(kv[1],vars,1,line)?
             rings.push(Section { y,rx:p.rx,rz:p.rz })
         }
-        return Shape { mesh:sections(rings,mat)?, start:mul(UP,rings[0].y), end:mul(UP,rings[rings.len()-1].y) }
+        return Shape { mesh:sections(rings,mat,doc.compact)?, start:mul(UP,rings[0].y), end:mul(UP,rings[rings.len()-1].y) }
     }
     let n: u64 = match kind {
         "sphere" => 1, "cylinder" => 2, "cone" | "box" => 3,
@@ -295,7 +295,7 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
         dims.push(std.num.min(span,dims[1])*(if doc.simple { 0.14 } else { 0.035 }))
     }
     let height = if kind == "sphere" { dims[0]*2.0 } else if kind == "cone" { dims[2] } else { dims[1] }
-    Shape { mesh:solid(kind,dims,mat)?,start:origin,end:mul(UP,height) }
+    Shape { mesh:solid(kind,dims,mat,doc.compact)?,start:origin,end:mul(UP,height) }
 }
 
 priv fn builtin(kind: str) -> bool {
@@ -935,8 +935,12 @@ priv fn include_library(mut doc: Document, libraries: Libraries, row: str, line:
 }
 
 priv fn document(libraries: Libraries, source: str, style: str, inspect: bool) -> Document fails { Invalid } {
+    mesh_document(libraries,source,style,inspect,false)?
+}
+
+priv fn mesh_document(libraries: Libraries, source: str, style: str, inspect: bool, compact: bool) -> Document fails { Invalid } {
     if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
-    let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"",inspect }
+    let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"",inspect,compact }
     let line: u64 = 0
     let started = false
     let at: u64 = 0
