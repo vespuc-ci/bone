@@ -1,0 +1,80 @@
+model Causeway
+# Heel at -X. Ball width and toe bias are independent of heel width.
+control ball = 54mm
+range ball = 48mm,62mm
+control bias = 9mm
+range bias = 3mm,13mm
+control flex = 3mm
+range flex = 0mm,5mm
+paint foam = 0.81,0.755,0.62,0,0.69
+paint gum = 0.14,0.071,0.033,0,0.88
+paint mesh = 0.16,0.245,0.31,0,0.84
+paint guard = 0.035,0.066,0.105,0,0.73
+paint binding = 0.067,0.118,0.158,0,0.65
+paint lace = 0.84,0.78,0.62,0,0.78
+paint trim = 0.82,0.183,0.038,0,0.61
+paint metal = 0.24,0.26,0.27,0.66,0.39
+
+# Last: asymmetric waist, displaced toe and two separate rolled sole layers.
+row plan = -144mm,0mm,0mm; -141mm,0mm,21mm; -128mm,0mm,36mm; -103mm,0mm,42mm; -76mm,0mm,42mm; -43mm,0mm,39mm; -14mm,0mm,41mm; 21mm,0mm,ball*0.91; 55mm,0mm,ball; 84mm,0mm,ball-1mm; 114mm,0mm,ball-8mm; 137mm,0mm,bias+24mm; 146mm,0mm,bias; 141mm,0mm,bias-23mm; 124mm,0mm,-33mm; 93mm,0mm,-46mm; 61mm,0mm,-ball+2mm; 28mm,0mm,-ball+6mm; -9mm,0mm,-35mm; -42mm,0mm,-30mm; -75mm,0mm,-36mm; -105mm,0mm,-41mm; -130mm,0mm,-35mm; -142mm,0mm,-19mm
+row tread = copy plan; 0.98,1,0.935; 0mm,0mm,0mm
+row rubber = copy plan; 1,1,1; 0mm,2mm,0mm
+row lip = copy plan; 1,1,1; 0mm,7mm,0mm
+row seat = copy plan; 0.99,1,0.98; 0mm,6mm,0mm
+row flare = copy plan; 1.01,1,1.022; 0mm,9mm,0mm
+row ridge = copy plan; 1.012,1,1.04; 0mm,14mm,0mm
+row step = copy plan; 1,1,1; 0mm,17mm,0mm
+row rim = copy plan; 1,1,1; 0mm,25mm,0mm
+row deck = copy plan; 0.97,1,0.93; 0mm,27mm,0mm
+anchor toe = 146mm,13mm,bias
+anchor heel = -135mm,23mm,0mm
+anchor up = 0mm,1mm,0mm
+part outsole gum = skin closed,3,tread,rubber,lip; inflate toe,up,72mm,13mm,2
+part sole foam = skin closed,3,seat,flare,ridge,!step,rim,deck; inflate toe,up,72mm,13mm,2
+part piping binding = tape sole,0,0.73,1,0.73,1.8mm,0.8mm,320
+part bumper gum = tape sole,0.42,0.28,0.58,0.28,8mm,1.4mm,72
+
+# The vamp drops much faster than the quarters. Turn the collar inwards to a deep heel cup.
+row foot = copy plan; 0.96,1,0.91; 0mm,23mm,0mm
+row rand = copy plan; 0.973,1,0.945; 0mm,34mm,0mm
+row side = copy plan; 0.94,1,0.91; -2mm,46mm,0mm
+row vamp = -137mm,75mm,0mm; -134mm,75mm,20mm; -124mm,74mm,34mm; -102mm,72mm,38mm; -79mm,70mm,37mm; -53mm,71mm,35mm; -25mm,71mm,35mm; 4mm,67mm,37mm; 34mm,62mm,ball*0.76; 63mm,58mm,ball*0.79; 92mm,56mm,ball*0.7; 115mm,54mm,bias+16mm; 122mm,53mm,bias; 115mm,54mm,bias-17mm; 93mm,56mm,-30mm; 64mm,58mm,-ball*0.73; 33mm,62mm,-ball*0.71; 5mm,67mm,-33mm; -24mm,71mm,-29mm; -52mm,71mm,-28mm; -78mm,70mm,-32mm; -102mm,72mm,-36mm; -124mm,74mm,-32mm; -134mm,75mm,-19mm
+row tongue = -138mm,98mm,0mm; -132mm,97mm,21mm; -120mm,96mm,33mm; -105mm,94mm,36mm; -87mm,92mm,36mm; -69mm,91mm,34mm; -49mm,94mm,33mm; -28mm,92mm,30mm; -3mm,84mm,26mm; 19mm,76mm,25mm; 40mm,69mm,23mm; 62mm,63mm,16mm; 82mm,62mm,4mm; 62mm,63mm,-12mm; 40mm,69mm,-20mm; 19mm,76mm,-22mm; -3mm,84mm,-24mm; -28mm,92mm,-28mm; -49mm,94mm,-30mm; -69mm,91mm,-31mm; -87mm,92mm,-33mm; -105mm,94mm,-34mm; -120mm,96mm,-31mm; -132mm,97mm,-20mm
+row throat = -134mm,113mm,0mm; -130mm,112mm,18mm; -120mm,111mm,29mm; -106mm,107mm,34mm; -91mm,104mm,35mm; -74mm,101mm,35mm; -58mm,102mm,33mm; -42mm,107mm,29mm; -29mm,110mm,24mm; -18mm,111mm,20mm; -9mm,109mm,16mm; 0mm,106mm,10mm; 4mm,104mm,1mm; 0mm,106mm,-8mm; -9mm,109mm,-14mm; -18mm,111mm,-18mm; -29mm,110mm,-22mm; -42mm,107mm,-27mm; -58mm,102mm,-30mm; -74mm,101mm,-32mm; -91mm,104mm,-33mm; -106mm,107mm,-32mm; -120mm,111mm,-27mm; -130mm,112mm,-16mm
+row roll = copy throat; 0.88,1,0.85; -16mm,4mm,0mm
+row lining = copy throat; 0.77,1,0.68; -27mm,-1mm,0mm
+row cup = copy throat; 0.78,0.65,0.7; -26mm,4mm,0mm
+row insole = copy throat; 0.8,0,0.69; -23mm,41mm,0mm
+anchor foldA = 48mm,60mm,29mm
+anchor foldB = 59mm,60mm,-26mm
+part upper mesh = skin closed,3,foot,rand,side,vamp,tongue,throat,roll,lining,cup,insole; inflate toe,up,72mm,13mm,2; fold foldA,up,19mm,-flex,2,foldB | pin a 10/24,0.438 | pin b 14/24,0.438 | pin c 9/24,0.455 | pin d 15/24,0.455 | pin e 8/24,0.47 | pin f 16/24,0.47 | pin g 7/24,0.49 | pin h 17/24,0.49 | pin rear 0,0.54
+part collar guard = tape upper,0,0.666,1,0.666,3mm,1.7mm,240
+part counter guard = tape upper,0,0.068,0,0.55,24mm,2.1mm,80
+part mudguard guard = tape upper,0.32,0.165,0.68,0.165,13mm,1.6mm,128
+part foxing binding = tape upper,0,0.097,1,0.097,4mm,1.3mm,320
+part wing trim = tape upper,0.135,0.205,0.307,0.42,10mm,1.5mm,72
+part wingInside trim = tape upper,0.865,0.205,0.693,0.42,10mm,1.5mm,72
+part saddle guard = tape upper,0.196,0.10,0.34,0.46,15mm,1.2mm,72
+part saddleInside guard = tape upper,0.804,0.10,0.66,0.46,15mm,1.2mm,72
+part stay guard = tape upper,0.272,0.502,0.442,0.432,12mm,2mm,80
+part stayInside guard = tape upper,0.728,0.502,0.558,0.432,12mm,2mm,80
+
+# Rolled eyelets and bowed cords share the deformed vamp's sockets.
+section ring = 2.3mm:0mm,4.4mm:0mm,4.4mm:2.6mm,4mm:3mm,2.3mm:3mm
+component eye = revolve ring
+part eyeA metal = eye | follow upper.a
+part eyeB metal = eye | follow upper.b
+part eyeC metal = eye | follow upper.c
+part eyeD metal = eye | follow upper.d
+part eyeE metal = eye | follow upper.e
+part eyeF metal = eye | follow upper.f
+part eyeG metal = eye | follow upper.g
+part eyeH metal = eye | follow upper.h
+part bar lace = sweep 2mm,(upper.a.x,upper.a.y,upper.a.z),(upper.a.x+6mm,upper.a.y+14mm,19mm),(upper.b.x+6mm,upper.b.y+14mm,-17mm),(upper.b.x,upper.b.y,upper.b.z)
+part crossA lace = sweep 2mm,(upper.a.x,upper.a.y,upper.a.z),(upper.a.x,upper.a.y+16mm,21mm),(upper.d.x,upper.d.y+24mm,-21mm),(upper.d.x,upper.d.y,upper.d.z)
+part crossB lace = sweep 2mm,(upper.b.x,upper.b.y,upper.b.z),(upper.b.x,upper.b.y+22mm,-18mm),(upper.c.x,upper.c.y+30mm,23mm),(upper.c.x,upper.c.y,upper.c.z)
+part crossC lace = sweep 2mm,(upper.c.x,upper.c.y,upper.c.z),(upper.c.x,upper.c.y+21mm,24mm),(upper.f.x,upper.f.y+27mm,-26mm),(upper.f.x,upper.f.y,upper.f.z)
+part crossD lace = sweep 2mm,(upper.d.x,upper.d.y,upper.d.z),(upper.d.x,upper.d.y+27mm,-23mm),(upper.e.x,upper.e.y+33mm,28mm),(upper.e.x,upper.e.y,upper.e.z)
+part crossE lace = sweep 2mm,(upper.e.x,upper.e.y,upper.e.z),(upper.e.x,upper.e.y+30mm,30mm),(upper.h.x,upper.h.y+28mm,-34mm),(upper.h.x,upper.h.y,upper.h.z)
+part crossF lace = sweep 2mm,(upper.f.x,upper.f.y,upper.f.z),(upper.f.x,upper.f.y+36mm,-29mm),(upper.g.x,upper.g.y+34mm,36mm),(upper.g.x,upper.g.y,upper.g.z)
+part loop trim = sweep 2.5mm,(-132mm,101mm,10mm),(-161mm,139mm,17mm),(-161mm,139mm,-17mm),(-132mm,101mm,-10mm)

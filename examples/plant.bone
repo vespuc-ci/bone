@@ -1,0 +1,73 @@
+model Lanceleaf
+# Clumping broadleaf. Outer leaves spread around the pot, young ones stand upright.
+control droop = 24mm
+range droop = 0mm,65mm
+control curl = 12deg
+range curl = 0deg,24deg
+paint clay = 0.48,0.154,0.073,0,0.8
+paint slip = 0.74,0.47,0.29,0,0.58
+paint earth = 0.059,0.028,0.014,0,0.97
+paint stalk = 0.12,0.25,0.041,0,0.52
+paint deep = 0.025,0.124,0.035,0,0.39
+paint green = 0.058,0.213,0.047,0,0.36
+paint young = 0.16,0.35,0.051,0,0.42
+paint rib = 0.27,0.41,0.084,0,0.54
+part pot clay = revolve 54mm:0mm,56mm:1mm,56mm:5mm,58mm:7mm,76mm:108mm,80mm:109mm,81mm:111mm,81mm:122mm,79mm:124mm,73mm:124mm,71mm:122mm,71mm:111mm,52mm:11mm
+section inlay = 80mm:114mm,81.4mm:114mm,81.4mm:117mm,80mm:117mm
+part band slip = revolve inlay
+part soil earth = loft 69mm:104mm,71mm:112mm,58mm:114mm,30mm:115mm
+
+# Rolled margins and sunken midrib. Top runs right to left; lower face returns.
+row blade = 40mm,6mm,0mm; 39mm,7mm,0mm; 26mm,7mm,0mm; 6mm,2mm,0mm; 0mm,0mm,0mm; -6mm,2mm,0mm; -27mm,8mm,0mm; -37mm,5mm,0mm; -38mm,4mm,0mm; -26mm,6mm,0mm; -6mm,0mm,0mm; 0mm,-3mm,0mm; 6mm,0mm,0mm; 26mm,5mm,0mm
+row root = 3mm,0mm,0mm; 2.8mm,1mm,0mm; 2mm,2mm,0mm; 1mm,2.5mm,0mm; 0mm,2.65mm,0mm; -1mm,2.5mm,0mm; -2mm,2mm,0mm; -2.8mm,1mm,0mm; -3mm,0mm,0mm; -2.6mm,-1.3mm,0mm; -1.5mm,-2.3mm,0mm; 0mm,-2.7mm,0mm; 1.5mm,-2.3mm,0mm; 2.6mm,-1.3mm,0mm
+row neck = copy blade; 0.34,0.85,1; 0mm,11mm,13mm
+row flank = copy blade; 0.83,1,1; -2mm,30mm,42mm
+row broad = copy blade; 1,1,1; 1mm,40mm,79mm
+row fall = copy blade; 0.86,1,1; 6mm,36mm-droop*0.2,116mm
+row curlUp = copy blade; 0.54,0.76,1; 10mm,23mm-droop*0.55,153mm
+row spear = copy blade; 0.17,0.44,1; 11mm,6mm-droop*0.85,182mm
+row tip = copy root; 0.19,0.12,1; 8mm,-9mm-droop,198mm
+anchor axis = 0mm,0mm,1mm
+anchor roll = 6mm,26mm,120mm
+anchor up = 0mm,1mm,0mm
+anchor margin = -26mm,38mm,91mm
+anchor distal = -13mm,10mm,162mm
+component frond turn seed = skin closed,3,root,neck,flank,broad,fall,curlUp,spear,tip; twist roll,axis,126mm,turn,2; gather margin,up,30mm,1.8mm,2,distal,seed
+
+# Petioles terminate inside the basal folds. Inclination and twist vary independently.
+anchor a = 12mm,203mm,63mm
+anchor b = 42mm,227mm,-61mm
+anchor c = -78mm,193mm,13mm
+anchor d = 49mm,264mm,19mm
+anchor e = -26mm,301mm,-42mm
+anchor f = -18mm,321mm,30mm
+anchor g = 19mm,344mm,-10mm
+anchor h = -19mm,365mm,-8mm
+anchor j = 4mm,388mm,11mm
+part stemA stalk = sweep 3mm,(3mm,107mm,17mm),(4mm,149mm,21mm),(10mm,185mm,40mm),a
+part stemB stalk = sweep 3mm,(14mm,107mm,-17mm),(16mm,148mm,-20mm),(25mm,196mm,-36mm),b
+part stemC stalk = sweep 3mm,(-21mm,107mm,4mm),(-25mm,142mm,5mm),(-50mm,173mm,10mm),c
+part stemD stalk = sweep 3mm,(17mm,107mm,7mm),(19mm,167mm,8mm),(25mm,237mm,13mm),d
+part stemE stalk = sweep 3mm,(-9mm,107mm,-17mm),(-12mm,181mm,-18mm),(-16mm,253mm,-30mm),e
+part stemF stalk = sweep 3mm,(-7mm,107mm,13mm),(-7mm,179mm,14mm),(-11mm,283mm,20mm),f
+part stemG stalk = sweep 3mm,(7mm,107mm,-5mm),(7mm,173mm,-6mm),(8mm,288mm,-9mm),g
+part stemH stalk = sweep 3mm,(-11mm,107mm,-5mm),(-12mm,188mm,-5mm),(-13mm,295mm,-6mm),h
+part stemJ stalk = sweep 3mm,(0mm,107mm,2mm),(1mm,195mm,3mm),(2mm,321mm,5mm),j
+part fanA deep = frond curl,17 | rotate 8deg,12deg,0deg | at a
+part fanB green = frond -curl,18 | rotate 4deg,149deg,0deg | at b
+part fanC deep = frond curl,19 | rotate 13deg,285deg,0deg | at c
+part fanD green = frond -curl,20 | rotate -12deg,65deg,0deg | at d
+part fanE deep = frond curl,21 | rotate -17deg,211deg,0deg | at e
+part fanF green = frond -curl,22 | rotate -23deg,331deg,0deg | at f
+part fanG green = frond curl,23 | rotate -42deg,111deg,0deg | at g
+part fanH young = frond -curl,24 | rotate -59deg,253deg,0deg | at h
+part fanJ young = frond curl,25 | rotate -73deg,27deg,0deg | at j
+part ribA rib = tape fanA,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribB rib = tape fanB,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribC rib = tape fanC,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribD rib = tape fanD,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribE rib = tape fanE,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribF rib = tape fanF,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribG rib = tape fanG,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribH rib = tape fanH,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
+part ribJ rib = tape fanJ,4/14,0.01,4/14,0.9,1.6mm,0.66mm,72
