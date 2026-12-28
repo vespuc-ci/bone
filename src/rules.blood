@@ -16,7 +16,7 @@ priv struct RulesReport {
 
 priv fn rule_groups() -> Vec<RuleGroup> {
     [
-        RuleGroup { name:"Start", topics:["starter","model","paint","material","part"] },
+        RuleGroup { name:"Start", topics:["starter","model","paint","material","part","export"] },
         RuleGroup { name:"Parameters", topics:["param","control","derive","range","style","preset","seeded","when"] },
         RuleGroup { name:"Shapes", topics:["box","cylinder","sphere","cone","plate","shell","form","beam"] },
         RuleGroup { name:"Profiles and paths", topics:["profile","section","rounded","path","extrude","loft","revolve","sweep"] },
@@ -34,6 +34,7 @@ priv fn rule_groups() -> Vec<RuleGroup> {
 priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
     match topic {
         "starter" => ([], "Save example as peg.bone. Run csbone check peg.bone A, then inspect for revision and active definition_id. Use context for expression dependencies (not all geometry) and select for parts and frames. Keep the same source and style: csbone edit peg.bone A REVISION DEFINITION_ID 60mm taller.bone. The cap follows stem.end. Check again, then csbone export taller.bone A taller.glb. Use fresh output paths."),
+        "export" => (["part"], "Run csbone select MODEL A|C for frame keys and parents, then csbone check MODEL A|C and csbone export MODEL A|C NEW.glb with the same style. Static self-contained glTF 2.0, Y up, metres. Mesh nodes retain select.parts node indices; empty frames and sockets follow. Traverse children from scene roots and compose local matrices, including reflections. Rotate a parent about its start to move its children. Embedded PNGs, TEXCOORD_0, TANGENT, metallic-roughness PBR and optional KHR_materials_transmission and KHR_materials_ior. No other material extensions, alpha modes, animation, constraints or editable source."),
         "model" => ([], "Start with model Name. One statement per line; define before use. Unique ASCII identifiers [A-Za-z_][A-Za-z_0-9]*; i reserved. Y up. Lengths need mm, cm or m; angles deg; scalars unitless. Include at least one part."),
         "param" => ([], "param name = expression. Use names, numbers, (), + - * /, sin(angle), cos(angle), seeded(integer). Add like kinds; scale by scalars; like kinds divide to a scalar."),
         "seeded" => (["param"], "seeded(seed) maps an integer scalar 0..1000000 to a repeatable scalar in [0,1). Use seeded(seed+i) for distinct samples within a repeat; keep the sum in range."),

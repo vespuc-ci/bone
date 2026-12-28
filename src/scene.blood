@@ -1,0 +1,55 @@
+namespace bone
+
+// Keep mesh node indices aligned with mesh, binding and selection indices.
+// Attachment-only frames follow them in their original frame order.
+priv fn scene_nodes(frames: Vec<Frame>, parts: Vec<Part>, ordered: Vec<u64>) -> (Vec<str>, Vec<u64>) fails { Invalid } {
+    let node_slots: Map<str,u64> = Map.new()
+    for i in 0..ordered.len() { node_slots.insert(frames[ordered[i]].key.clone(),i) }
+    let children: Vec<Vec<u64>> = []
+    for _ in 0..ordered.len() { children.push([]) }
+    let roots: Vec<u64> = []
+    for i in 0..ordered.len() {
+        let f = frames[ordered[i]]
+        if f.parent.is_empty() {
+            roots.push(i)
+        } else {
+            let parent = node_slots.get(f.parent) ?? fail Invalid { code:"E_FRAME",message:"missing parent ${f.parent} for ${f.key}" }
+            children[parent].push(i)
+        }
+    }
+
+    let nodes: Vec<str> = []
+    for i in 0..ordered.len() {
+        let f = frames[ordered[i]]
+        let fx = glb_axis(f.x)
+        let fy = glb_axis(f.y)
+        let fz = glb_axis(f.z)
+        let origin = glb_axis(f.origin_mm)
+        let px = RIGHT
+        let py = UP
+        let pz = FRONT
+        let parent_origin = xyz(0.0,0.0,0.0)
+        if node_slots.lookup(f.parent) is .Some(slot) {
+            let p = frames[ordered[slot]]
+            px = glb_axis(p.x)
+            py = glb_axis(p.y)
+            pz = glb_axis(p.z)
+            parent_origin = glb_axis(p.origin_mm)
+        }
+        let delta = sub(origin,parent_origin)
+        let x = xyz(dot(px,fx),dot(py,fx),dot(pz,fx))
+        let y = xyz(dot(px,fy),dot(py,fy),dot(pz,fy))
+        let z = xyz(dot(px,fz),dot(py,fz),dot(pz,fz))
+        let t = mul(xyz(dot(px,delta),dot(py,delta),dot(pz,delta)),0.001)
+        let matrix: Vec<f64> = [x.x,x.y,x.z,0.0,y.x,y.y,y.z,0.0,z.x,z.y,z.z,0.0,t.x,t.y,t.z,1.0]
+        let node = "{\"name\":${std.json.encode(f.key)},\"matrix\":${std.json.encode(matrix)}"
+        if i < parts.len() {
+            node.push(",\"mesh\":$i")
+            node.push(parts[i].extra)
+        }
+        if !children[i].is_empty() { node.push(",\"children\":${std.json.encode(children[i])}") }
+        node.push("}")
+        nodes.push(move node)
+    }
+    (move nodes,move roots)
+}

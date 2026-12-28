@@ -15,12 +15,14 @@ priv struct UvRange {
 @derive(std.Json)
 priv struct Geometry {
     views: Vec<str> = [], accessors: Vec<str> = [], meshes: Vec<str> = [], nodes: Vec<str> = [],
-    names: Vec<str> = [], triangles: u64 = 0, ranges: Vec<UvRange> = [], paints: Vec<Paint>
+    roots: Vec<u64> = [], names: Vec<str> = [], triangles: u64 = 0, ranges: Vec<UvRange> = [], paints: Vec<Paint>
 }
 
 priv struct Buffer { data: std.bytes.Bytes, geo: Geometry, images: Vec<str> = [] }
 
-priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str, write: bool) {
+priv fn glb_axis(v: Vec<f64>) -> Point { xyz(v[0],v[1],v[2]) }
+
+priv fn part(mut buf: Buffer, name: str, mesh: Mesh, frame: Frame, write: bool) {
     let v = mesh.points.len()
     let n = mesh.indices.len()
     let start = buf.data.len()
@@ -39,26 +41,49 @@ priv fn part(mut buf: Buffer, name: str, mesh: Mesh, extra: str, write: bool) {
     buf.geo.names.push(name.clone())
     buf.geo.triangles += n/3
     if !write { return }
-    let lo = mesh.points[0]
-    let hi = mesh.points[0]
-    for p in mesh.points {
-        lo = Point { x: std.num.min(lo.x,p.x), y: std.num.min(lo.y,p.y), z: std.num.min(lo.z,p.z) }
-        hi = Point { x: std.num.max(hi.x,p.x), y: std.num.max(hi.y,p.y), z: std.num.max(hi.z,p.z) }
-        pack(mut buf.data, p)
+    let b = Basis { x:glb_axis(frame.x),y:glb_axis(frame.y),z:glb_axis(frame.z) }
+    let origin = mul(glb_axis(frame.origin_mm),0.001)
+    let reflected = dot(cross(b.x,b.y),b.z) < 0.0
+    let first = sub(mesh.points[0],origin)
+    let local = xyz(dot(first,b.x),dot(first,b.y),dot(first,b.z))
+    let lo = xyz(local.x.to_f32().to_f64(),local.y.to_f32().to_f64(),local.z.to_f32().to_f64())
+    let hi = lo
+    for world in mesh.points {
+        let delta = sub(world,origin)
+        let p = xyz(dot(delta,b.x),dot(delta,b.y),dot(delta,b.z))
+        // Accessors must bound the actual float32 payload, not a second rounding.
+        let q = xyz(p.x.to_f32().to_f64(),p.y.to_f32().to_f64(),p.z.to_f32().to_f64())
+        lo = Point { x:std.num.min(lo.x,q.x),y:std.num.min(lo.y,q.y),z:std.num.min(lo.z,q.z) }
+        hi = Point { x:std.num.max(hi.x,q.x),y:std.num.max(hi.y,q.y),z:std.num.max(hi.z,q.z) }
+        pack(mut buf.data,q)
     }
-    for p in mesh.normals { pack(mut buf.data, p) }
+    for normal in mesh.normals {
+        pack(mut buf.data,xyz(dot(normal,b.x),dot(normal,b.y),dot(normal,b.z)))
+    }
     for uv in mesh.uv {
         buf.data.push_u32_le(uv.u.to_f32().to_bits())
         buf.data.push_u32_le(uv.v.to_f32().to_bits())
     }
     for i in 0..v {
-        pack(mut buf.data,mesh.tangents[i])
-        buf.data.push_u32_le(mesh.uv[i].sign.to_f32().to_bits())
+        let tangent = mesh.tangents[i]
+        pack(mut buf.data,xyz(dot(tangent,b.x),dot(tangent,b.y),dot(tangent,b.z)))
+        // finish_mesh compensated the world reflection. Restore the local
+        // handedness because the reflected node matrix compensates it again.
+        let sign = if reflected { -mesh.uv[i].sign } else { mesh.uv[i].sign }
+        buf.data.push_u32_le(sign.to_f32().to_bits())
     }
-    for i in mesh.indices { buf.data.push_u32_le(i) }
+    if reflected {
+        for j in 0..(n/3) {
+            let k = 3*j
+            buf.data.push_u32_le(mesh.indices[k+1])
+            buf.data.push_u32_le(mesh.indices[k])
+            buf.data.push_u32_le(mesh.indices[k+2])
+        }
+    } else {
+        for i in mesh.indices { buf.data.push_u32_le(i) }
+    }
     let k = buf.geo.views.len()
     let label = std.json.encode(name)
-    buf.geo.nodes.push("{\"name\":$label,\"mesh\":${buf.geo.meshes.len()}${extra}}")
     buf.geo.meshes.push("{\"name\":$label,\"primitives\":[{\"attributes\":{\"POSITION\":$k,\"NORMAL\":${k+1},\"TEXCOORD_0\":${k+2},\"TANGENT\":${k+3}},\"indices\":${k+4},\"material\":${mesh.material}}]}")
     let bounds = "\"min\":[${lo.x},${lo.y},${lo.z}],\"max\":[${hi.x},${hi.y},${hi.z}]"
     buf.geo.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":${12*v},\"target\":34962}")
@@ -174,9 +199,28 @@ priv fn json_close(mut buf: Buffer, roots: Vec<u64>, block: str, generator: str)
     out
 }
 
-priv fn pack_geometry(move d: Document, write: bool) -> Buffer {
+priv fn pack_geometry(move d: Document, write: bool) -> Buffer fails { Invalid } {
     let buf = Buffer { data:std.bytes.Bytes.new(), geo:Geometry { paints:move d.paints } }
-    for item in d.parts { part(mut buf,item.name,item.mesh,item.extra,write) }
+    // Placement records each part frame in mesh order, interleaved with sockets and mounts.
+    let ordered: Vec<u64> = []
+    for i in 0..d.frames.len() {
+        if d.frames[i].kind == "part" { ordered.push(i) }
+    }
+    if ordered.len() != d.parts.len() { fail Invalid { code:"E_FRAME",message:"part and frame counts differ" } }
+    for i in 0..d.parts.len() {
+        let item = d.parts[i]
+        let frame = d.frames[ordered[i]]
+        if item.name != frame.key { fail Invalid { code:"E_FRAME",message:"missing placement for ${item.name}" } }
+        part(mut buf,item.name,item.mesh,frame,write)
+    }
+    if write {
+        for i in 0..d.frames.len() {
+            if d.frames[i].kind != "part" { ordered.push(i) }
+        }
+        let (nodes,roots) = scene_nodes(d.frames,d.parts,ordered)?
+        buf.geo.nodes = move nodes
+        buf.geo.roots = move roots
+    }
     buf
 }
 
@@ -206,8 +250,7 @@ priv fn turn_grain(mut data: std.bytes.Bytes, r: UvRange, i: u64) {
 }
 
 priv fn painted_glb(mut buf: Buffer, stylized: bool, surfaces: Surfaces) -> std.bytes.Bytes fails { Invalid } {
-    let roots: Vec<u64> = []
-    for i in 0..buf.geo.nodes.len() { roots.push(i) }
+    let roots = std.mem.replace(mut buf.geo.roots,[])
     for r in buf.geo.ranges {
         let name = buf.geo.paints[r.material].name
         let .Some(idx) = surfaces.by_paint.lookup(name) else { continue }

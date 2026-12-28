@@ -131,7 +131,7 @@ priv fn assemble(libraries: Libraries, args: Vec<str>, text: str, write: bool)
     let cache = write && !opts.cache.is_empty()
     let hit: Option<Buffer> = if cache { cached_geometry(path,key) } else { .None }
     let builds: u64 = if hit.is_some() { 0 } else { 1 }
-    let buf = hit ?? pack_geometry(mesh_document(libraries,text,style,false,compact)?,write)
+    let buf = hit ?? pack_geometry(mesh_document(libraries,text,style,false,compact)?,write)?
     enforce_budget(opts,buf.geo.triangles)?
     let folder = std.path.parent(args[1]) ?? ""
     let root = if folder.is_empty() { "." } else { folder.clone() }

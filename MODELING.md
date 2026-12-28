@@ -115,7 +115,7 @@ Limits: 32 imported files totaling 65536 bytes, separate from the 65536-byte roo
 
 Use each frame's `key` and explicit `parent` (empty for world), not dots in a name or the pick's `one:` prefix. A `part`, `frame` or `socket` follows its parent in the array. Members and sockets belong to their immediate root. `follow` names the socket itself or the owner of the endpoint as parent; `on` uses the face's owning part. A top-level `at` supplies position only, never a parent.
 
-`origin_mm` is the world start or socket position in Y-up millimetres. The world basis `B` has columns `x`, `y`, `z`; preserve reflections. For parent `(p, P)` and child `(c, C)`, the parent-local translation is `transpose(P) * (c - p)` and the local basis is `transpose(P) * C`. The GLB still contains baked geometry in metres, not this frame hierarchy.
+`origin_mm` is the world start or socket position in Y-up millimetres. The world basis `B` has columns `x`, `y`, `z`; preserve reflections. For parent `(p, P)` and child `(c, C)`, the parent-local translation is `transpose(P) * (c - p)` and the local basis is `transpose(P) * C`. The GLB stores these transforms as column-major node matrices with translations in metres. Mesh positions are local to the node. To recover world positions, compose the matrices from the scene root down to the mesh, including any meshless ancestors.
 
 ## Match materials to a GLB
 
