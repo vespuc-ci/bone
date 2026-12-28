@@ -1,0 +1,70 @@
+model Atlas
+# Fixed mount, translating optical cell. Front is +Z.
+param extension = 6mm
+range extension = 0mm,22mm
+param reach = 39mm+extension
+param black = 0.021
+style A black = 0.065
+paint enamel = black,black,black,0.42,0.29
+paint leather = 0.046,0.039,0.033,0,0.69
+paint alloy = 0.64,0.61,0.54,0.88,0.32
+paint rubber = 0.011,0.012,0.016,0,0.63
+paint optic = 0.014,0.065,0.09,0.48,0.09
+paint amber = 0.91,0.22,0.045,0.12,0.24
+paint ivory = 0.92,0.85,0.66,0.1,0.35
+component trim w h = plate w,h,39mm,9mm,0mm,0.65mm
+part sole alloy = trim 138mm,5mm
+part seam enamel = trim 137mm,1.5mm | at sole.end
+part wrap leather = plate 138mm,61mm,39mm,9mm,0mm,1mm | at seam.end
+part rebate enamel = trim 137mm,1.5mm | at wrap.end
+part deck alloy = trim 138mm,17mm | at rebate.end
+part grip rubber = loft (10mm,9mm):0mm,(14mm,14mm):4mm,(15mm,15mm):18mm,(14mm,14mm):38mm,(12mm,11mm):48mm,(15mm,14mm):57mm,(12mm,11mm):61mm | at -53mm,6.5mm,17mm
+part welt enamel = plate 2mm,55mm,3mm,0.9mm,0mm,0.6mm | at -36mm,9mm,19mm
+part lug alloy = cylinder 3mm,6mm,0.4mm | at 68mm,60mm,0mm | rotate 0deg,0deg,-90deg | mirror x
+section eye = 2mm:-1mm,4mm:-1mm,4mm:1mm,2mm:1mm
+part eyelet alloy = revolve eye | at 77mm,60mm,-1mm | rotate 90deg,0deg,0deg | mirror x
+
+# Radial sections leave the front aperture open to the convex element.
+anchor axis = 2mm,37mm,19.5mm
+section flange = 22mm:0mm,31mm:0mm,31mm:3mm,29mm:5mm,22mm:5mm
+part mount alloy = revolve flange | at axis | rotate 90deg,0deg,0deg
+part bolt enamel = cylinder 1.1mm,0.5mm,0.2mm | at axis | offset 27.5mm*sin(i*60deg),27.5mm*cos(i*60deg),5mm | rotate 90deg,0deg,0deg | repeat 6
+section tube = 19mm:0mm,25mm:0mm,25mm:6mm,24mm:7mm,24mm:reach-24.5mm,23mm:reach-24mm,19mm:reach-24mm
+part helicoid enamel = revolve tube | at 2mm,37mm,24.5mm | rotate 90deg,0deg,0deg
+part indexMark amber = box 1.6mm,1mm,4mm,0.2mm | at 2mm,62mm,28mm
+anchor cell = 2mm,37mm,reach+0.5mm
+section barrel = 18mm:0mm,26mm:0mm,27mm:1mm,27mm:12mm,26mm:13mm,24mm:13mm,24mm:17mm,25mm:18mm,25mm:23mm,24mm:24mm,21mm:24mm,21mm:21mm,19mm:19mm,18mm:19mm
+part focus rubber = revolve barrel | at cell | rotate 90deg,0deg,0deg
+part rib enamel = box 1.35mm,1mm,10mm,0.25mm | at cell | offset 0mm,0mm,6.5mm | arc 64,26.8mm
+section band = 24mm:13mm,26mm:13mm,26mm:14.5mm,24mm:14.5mm
+part knurl alloy = revolve band | at cell | offset 0mm,0mm,13mm | rotate 90deg,0deg,0deg
+part graduation ivory = box 0.45mm,0.4mm,1.8mm,0mm | at cell | offset 0mm,0mm,15.8mm | arc 19,23.9mm,-90deg,90deg
+part witness amber = box 1mm,1mm,2mm,0.1mm | at cell | offset 0mm,25mm,19mm
+part glass optic = revolve 18mm:0mm,18mm:2mm,15mm:3.3mm,11mm:4.4mm,6mm:5.1mm,1mm:5.4mm | at cell | offset 0mm,0mm,15mm | rotate 90deg,0deg,0deg
+part release alloy = cylinder 4mm,4mm,0.6mm | at 38mm,29mm,19.5mm | rotate 90deg,0deg,0deg
+part badge amber = cylinder 4mm,1mm,0.3mm | at 38mm,58mm,19.5mm | rotate 90deg,0deg,0deg
+
+# Front windows and rear eyecup.
+component window w h = plate w,2mm,h,2mm,0mm,0.5mm
+member pane optic = plate w-3mm,0.7mm,h-3mm,1mm,0mm,0.3mm | at 0mm,2mm,0mm
+part finder enamel = window 21mm,13mm | at 49mm,77mm,19.5mm | rotate 90deg,0deg,0deg
+part rangefinder enamel = window 12mm,10mm | at -21mm,77mm,19.5mm | rotate 90deg,0deg,0deg
+part diffuser ivory = plate 16mm,1mm,10mm,1mm,0mm,0.4mm | at 23mm,77mm,19.5mm | rotate 90deg,0deg,0deg
+part flute alloy = box 0.4mm,8mm,0.5mm,0mm | at 17mm,73mm,20.5mm | linear 9,1.5mm,0mm,0mm
+part eyecup rubber = window 24mm,16mm | at 48mm,77mm,-19.5mm | rotate -90deg,0deg,0deg
+part back enamel = plate 90mm,2mm,56mm,4mm,0mm,0.7mm | at 9mm,37mm,-19.5mm | rotate -90deg,0deg,0deg
+part display optic = plate 84mm,0.6mm,50mm,2mm,0mm,0.2mm | at back.end | rotate -90deg,0deg,0deg
+part key alloy = cylinder 3mm,2mm,0.5mm | at -49mm,18mm,-19.5mm | rotate -90deg,0deg,0deg | linear 4,0mm,12mm,0mm
+
+# Paired milled dials, shutter and accessory shoe.
+part seat enamel = cylinder 12mm,1.5mm,0.4mm | at 45mm,86mm,-2mm | mirror x
+part dial alloy = cylinder 11mm,6mm,0.5mm | at seat.end | mirror x
+part groove enamel = cylinder 0.55mm,5mm,0.2mm | at 45mm+11mm*sin(i*12deg),88mm,-2mm+11mm*cos(i*12deg) | repeat 30 | mirror x
+part dialCap enamel = cylinder 8.5mm,0.7mm,0.2mm | at dial.end | mirror x
+part lineMark ivory = plate 1mm,0.3mm,5mm,0.4mm | at 45mm,94.2mm,3mm | mirror x
+part collar enamel = cylinder 8mm,2mm,0.4mm | at -24mm,86mm,5mm
+part button alloy = cylinder 6mm,3mm,0.8mm | at collar.end
+part shoe enamel = plate 22mm,1mm,19mm,1mm | at 0mm,86mm,-5mm
+part rail alloy = box 4mm,3mm,19mm,0.3mm | at 9mm,87mm,-5mm | mirror x
+part lip alloy = box 6mm,1mm,19mm,0.2mm | at 8mm,90mm,-5mm | mirror x
+part contact alloy = cylinder 1.5mm,0.5mm,0.2mm | at -4mm,87mm,-4mm | linear 3,4mm,0mm,0mm
