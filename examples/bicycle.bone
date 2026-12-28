@@ -1,0 +1,100 @@
+model Courier
+# Fixed gear, drive side +Z. The front assembly translates as a unit.
+param wheelbase = 1040mm
+range wheelbase = 1010mm,1100mm
+param post = 140mm
+range post = 90mm,190mm
+param head = wheelbase-128mm
+param blue = 0.19
+style A blue = 0.42
+paint enamel = 0.021,0.22,blue,0.28,0.21
+paint silver = 0.65,0.68,0.71,0.91,0.28
+paint gum = 0.46,0.218,0.075,0,0.68
+paint tread = 0.018,0.019,0.021,0,0.78
+paint graphite = 0.049,0.052,0.054,0.61,0.35
+paint hide = 0.18,0.049,0.019,0,0.46
+paint brass = 0.77,0.41,0.103,0.83,0.32
+
+# Revolved cross sections, not discs. Axle is local Y.
+section casing = 311mm:-10mm,316mm:-14mm,324mm:-16mm,331mm:-14mm,336mm:-10mm,338mm:-6mm,338mm:6mm,336mm:10mm,331mm:14mm,324mm:16mm,316mm:14mm,311mm:10mm
+section rubber = 331mm:-14mm,333mm:-15mm,338mm:-11mm,341mm:-6mm,342mm:0mm,341mm:6mm,338mm:11mm,333mm:15mm,331mm:14mm,336mm:10mm,338mm:6mm,338mm:-6mm,336mm:-10mm
+section rim = 285mm:-4mm,301mm:-12mm,311mm:-12mm,311mm:12mm,301mm:12mm,285mm:4mm
+section track = 301mm:-12mm,301mm:-12.5mm,310mm:-12.5mm,310mm:-12mm
+component wheel span = frame
+member tire gum = revolve casing | at 0mm,-16mm,0mm
+member crown tread = revolve rubber | at 0mm,-15mm,0mm
+member hoop graphite = revolve rim | at 0mm,-12mm,0mm
+member brakeTrack silver = revolve track | at 0mm,-12.5mm,0mm
+member farTrack silver = revolve track | at 0mm,12.5mm,0mm | rotate 180deg,0deg,0deg
+member barrel silver = cylinder 15mm,72mm,2mm | at 0mm,-36mm,0mm
+member flange silver = cylinder 29mm,4mm,1mm | at 0mm,28mm,0mm
+member farFlange silver = cylinder 29mm,4mm,1mm | at 0mm,-32mm,0mm
+member axle graphite = cylinder 7mm,2*span,0.8mm | at 0mm,-span,0mm
+member cap silver = cylinder 12mm,12mm,1mm | at 0mm,span-14mm,0mm
+member farCap silver = cylinder 12mm,12mm,1mm | at 0mm,2mm-span,0mm
+member valve brass = cylinder 3mm,30mm,0.7mm | at 26mm,0mm,285mm | rotate -90deg,0deg,0deg
+part rear silver = wheel 89mm | at 0mm,342mm,0mm | rotate 90deg,0deg,0deg
+part front silver = wheel 73mm | at wheelbase,342mm,0mm | rotate 90deg,0deg,0deg
+component spokes = frame
+member leading silver = sweep 1.25mm,(0mm,0mm,0mm),(-9mm,264mm,-28mm) | at 9mm,21mm,30mm
+member trailing silver = sweep 1.25mm,(0mm,0mm,0mm),(60.8mm,257.5mm,28mm) | at -5mm,22mm,-30mm
+part rearPair silver = spokes | at 0mm,342mm,0mm | arc 16,1mm
+part frontPair silver = spokes | at wheelbase,342mm,0mm | arc 16,1mm
+
+# Paired stays splay around the rear wheel. Fork tips sweep forward.
+anchor bb = 420mm,278mm,0mm
+anchor lug = 270mm,773mm,0mm
+anchor crown = head,715mm,0mm
+anchor top = head-42mm,855mm,0mm
+part seatTube enamel = sweep 16mm,bb,lug
+part topTube enamel = sweep 15mm,lug,top
+part downTube enamel = sweep 19mm,bb,crown
+part headset enamel = sweep 23mm,crown,top
+part dropout silver = cylinder 18mm,9mm,1mm | at 0mm,342mm,66mm | rotate 90deg,0deg,0deg | mirror z
+part chainStay enamel = sweep 10mm,(0mm,342mm,70mm),(160mm,318mm,38mm),(322mm,293mm,30mm),(420mm,278mm,23mm) | mirror z
+part seatStay enamel = sweep 8mm,(0mm,342mm,70mm),(135mm,554mm,37mm),(225mm,705mm,40mm),(270mm,773mm,8mm) | mirror z
+part race silver = sweep 25mm,(head+5mm,699mm,0mm),crown
+part yoke enamel = sweep 15mm,(head+5mm,698mm,-54mm),(head+5mm,698mm,54mm)
+part fork enamel = sweep 12mm,(head+5mm,698mm,54mm),(head+49mm,561mm,54mm),(wheelbase-77mm,413mm,54mm),(wheelbase,342mm,54mm) | mirror z
+part tip silver = cylinder 16mm,9mm,1mm | at wheelbase,342mm,50mm | rotate 90deg,0deg,0deg | mirror z
+part collar silver = sweep 24mm,top,(head-46mm,868mm,0mm)
+part stem graphite = sweep 15mm,(head-46mm,868mm,0mm),(head-70mm,948mm,0mm)
+part extension silver = sweep 15mm,(head-66mm,936mm,0mm),(head+31mm,947mm,0mm)
+part clamp graphite = cylinder 21mm,46mm,2mm | at head+31mm,947mm,-23mm | rotate 90deg,0deg,0deg
+part bars silver = sweep 11mm,(head+31mm,947mm,0mm),(head+31mm,947mm,168mm),(head-7mm,987mm,108mm),(head-44mm,987mm,202mm) | mirror z
+part grip hide = sweep 16mm,(head-44mm,987mm,202mm),(head-85mm,987mm,306mm) | mirror z
+part plug brass = sweep 17mm,(head-85mm,987mm,306mm),(head-87mm,987mm,311mm) | mirror z
+
+# The saddle narrows along X from a broad cantle into a long nose.
+anchor perch = 270mm-post*0.303,773mm+post,0mm
+part postTube silver = sweep 13mm,lug,perch
+part binder graphite = sweep 18mm,lug,(264mm,793mm,0mm)
+part cradle graphite = cylinder 16mm,48mm,2mm | at perch | offset 0mm,0mm,-24mm | rotate 90deg,0deg,0deg
+part rail silver = sweep 4mm,(-78mm,34mm,15mm),(-56mm,-14mm,15mm),(62mm,0mm,15mm),(92mm,32mm,15mm) | offset perch.x,perch.y,0mm | mirror z
+part saddle hide = loft (8mm,30mm):0mm,(19mm,65mm):24mm,(21mm,73mm):53mm,(17mm,58mm):90mm,(14mm,26mm):154mm,(12mm,19mm):241mm,(6mm,12mm):254mm | at perch | offset -112mm,36mm,0mm | rotate 0deg,0deg,-90deg
+
+# Open spider, fixed cog, chain runs and opposed cranks.
+part shell enamel = cylinder 24mm,70mm,2mm | at 420mm,278mm,-35mm | rotate 90deg,0deg,0deg
+part spindle silver = cylinder 15mm,134mm,1mm | at 420mm,278mm,-67mm | rotate 90deg,0deg,0deg
+section ring = 78mm:-3mm,94mm:-3mm,94mm:3mm,78mm:3mm
+part chainring silver = revolve ring | at 420mm,278mm,43mm | rotate 90deg,0deg,0deg
+part spider graphite = box 15mm,82mm,6mm,2mm | at 420mm,278mm,46mm | arc 5,6mm
+part bolt brass = cylinder 4mm,3mm,0.6mm | at 420mm+85mm*sin(i*72deg),278mm+85mm*cos(i*72deg),49mm | rotate 90deg,0deg,0deg | repeat 5
+part cog silver = cylinder 36mm,6mm,1mm | at 0mm,342mm,43mm | rotate 90deg,0deg,0deg
+part upper graphite = sweep 4mm,(0mm,381mm,46mm),(420mm,375mm,46mm)
+part lower graphite = sweep 4mm,(-11mm,305mm,46mm),(392mm,185mm,46mm)
+part rearRun graphite = form 8mm,122.52mm,8mm,4mm,1,180deg,0deg | at 0mm,303mm,46mm | rotate 0deg,0deg,90deg
+part frontRun graphite = form 8mm,304.73mm,8mm,4mm,1,180deg,0deg | at 420mm,375mm,46mm | rotate 0deg,0deg,-90deg
+part link graphite = sweep 4mm,(392mm,185mm,46mm),(420mm,181mm,46mm)
+part join graphite = sweep 4mm,(0mm,303mm,46mm),(-11mm,305mm,46mm)
+part crank silver = sweep 12mm,(420mm,278mm,67mm),(553mm,172mm,83mm)
+part farCrank silver = sweep 12mm,(420mm,278mm,-67mm),(287mm,384mm,-83mm)
+part pedalRight silver = cylinder 8mm,104mm,1mm | at 553mm,172mm,83mm | rotate 90deg,0deg,0deg
+part pedalLeft silver = cylinder 8mm,104mm,1mm | at 287mm,384mm,-83mm | rotate -90deg,0deg,0deg
+section platform = rounded 78mm,92mm,10mm
+section cutout = rounded 21mm,72mm,5mm
+component pedalBody = panel platform,16mm; through cutout,-20mm,0mm,2,40mm,0mm; edge top bevel 2mm; edge bottom bevel 2mm
+member reflector brass = box 4mm,9mm,54mm,1mm | at 39mm,3mm,0mm
+member backReflector brass = box 4mm,9mm,54mm,1mm | at -39mm,3mm,0mm
+part right graphite = pedalBody | at 553mm,164mm,141mm
+part left graphite = pedalBody | at 287mm,376mm,-141mm
