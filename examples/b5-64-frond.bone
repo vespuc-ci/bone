@@ -1,0 +1,34 @@
+model RockFern
+# One deeply lobed blade with an attached rachis; no repeated rigid leaf proxies.
+control curvature = 10mm
+range curvature = 10mm,46mm
+control bias = 11mm
+range bias = 0mm,16mm
+control frill = 7mm
+range frill = 0mm,10mm
+paint blade = 0.085,0.28,0.105,0,0.57
+paint rib = 0.22,0.39,0.13,0,0.52
+
+# The repeated row section gives a low camber; narrow rows are real sinuses.
+row profile = 50mm,2mm,0mm; 17mm,3mm,0mm; 0mm,0mm,0mm; -16mm,3mm,0mm; -50mm,1mm,0mm
+row foot = copy profile; 0.055,0.08,1; 0mm,0mm,0mm
+row stalk = copy profile; 0.062,0.11,1; 0mm,0mm,20mm
+row neck = copy profile; 0.13,0.40,1; 0mm,1mm,36mm
+row lobeA = 42mm,6mm,46mm; 15mm,6mm,46mm; 0mm,2mm,47mm; -15mm,4mm,50mm; -36mm,3mm,54mm
+row notchA = copy profile; 0.21,0.58,1; 1mm,3mm,60mm
+row lobeB = 48mm+bias*0.18,7mm,68mm; 18mm,9mm,70mm; 2mm,5mm,72mm; -17mm,8mm,76mm; -49mm,6mm,81mm
+row notchB = copy profile; 0.22,0.72,1; 3mm,7mm,85mm
+row lobeC = 54mm+bias*0.4,11mm,93mm; 22mm,12mm,96mm; 4mm,9mm,98mm; -16mm,11mm,103mm; -45mm,10mm,109mm
+row notchC = copy profile; 0.19,0.65,1; 6mm,12mm+curvature*0.12,112mm
+row lobeD = copy profile; 0.86,1.22,1; 7mm+bias*0.24,14mm+curvature*0.25,124mm
+row notchD = copy profile; 0.16,0.62,1; 8mm+bias*0.28,16mm+curvature*0.4,136mm
+row lobeE = copy profile; 0.68,1.0,1; 10mm+bias*0.36,17mm+curvature*0.56,147mm
+row notchE = copy profile; 0.14,0.55,1; 11mm+bias*0.45,17mm+curvature*0.69,158mm
+row lobeF = copy profile; 0.43,0.78,1; 12mm+bias*0.58,16mm+curvature*0.82,168mm
+row notchF = copy profile; 0.11,0.38,1; 13mm+bias*0.68,14mm+curvature*0.91,178mm
+row spear = copy profile; 0.19,0.48,1; 14mm+bias*0.83,10mm+curvature,188mm
+row tip = copy profile; 0.013,0.05,1; 14mm+bias,5mm+curvature,201mm
+anchor curlLobe = 38mm,10mm,96mm
+anchor up = 0mm,1mm,0mm
+part lamina blade = skin open,3,foot,stalk,neck,lobeA,notchA,lobeB,notchB,lobeC,notchC,lobeD,notchD,lobeE,notchE,lobeF,notchF,spear,tip; inflate curlLobe,up,26mm,frill,2 | pin root 0.5,0.04 | pin crown 0.5,0.75
+part rachis rib = tape lamina,0.5,0.005,0.5,0.965,0.95mm,0.6mm,128
