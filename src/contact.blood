@@ -38,6 +38,76 @@ priv struct ContactReport {
     limits: Vec<str>
 }
 
+priv fn feature_segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let ab = sub(b,a)
+    let q = dot(ab,ab)
+    if q <= 0.0 { return length(sub(p,a)) }
+    length(sub(p,add(a,mul(ab,std.num.clamp(dot(sub(p,a),ab)/q,0.0,1.0)))))
+}
+
+priv fn feature_triangle_distance(p: Point, t: ContactTriangle) -> f64 {
+    let n = feature_normal(t)
+    let l = length(n)
+    if l > 1.0e-24 {
+        let u = mul(n,1.0/l)
+        let h = dot(sub(p,t.a),u)
+        let q = sub(p,mul(u,h))
+        // An accepted projection must lie in the triangle; don't expand the
+        // edges when computing an upper bound.
+        if dot(cross(sub(t.b,t.a),sub(q,t.a)),u) >= 0.0 && dot(cross(sub(t.c,t.b),sub(q,t.b)),u) >= 0.0 &&
+            dot(cross(sub(t.a,t.c),sub(q,t.c)),u) >= 0.0 { return std.f64.abs(h) }
+    }
+    std.num.min(feature_segment_distance(p,t.a,t.b),std.num.min(feature_segment_distance(p,t.b,t.c),feature_segment_distance(p,t.c,t.a)))
+}
+
+priv fn feature_distance_scan(a: Mesh, b: Mesh, mut best: f64, mut tests: u64) -> u64 {
+    let vertices = std.num.min(32,a.indices.len())
+    let tris = b.indices.len()/3
+    let columns = std.num.min(tris,FEATURE_WORK/(2*vertices))
+    for k in 0..vertices {
+        let p = a.points[a.indices[k*a.indices.len()/vertices].to_u64()]
+        for j in 0..columns {
+            let t = contact_triangle(b,j*tris/columns)
+            best = std.num.min(best,feature_triangle_distance(p,t))
+            tests += 1
+        }
+    }
+    vertices
+}
+
+priv fn feature_distance(a: Mesh, b: Mesh) -> FeatureEvidence {
+    let result = FeatureEvidence { status:"unchecked",test_limit:FEATURE_WORK,
+        method:"AABB lower bound and sampled indexed vertex-to-triangle upper bound in both directions",
+        uncertainty:"unsigned mesh-surface interval in mm, not a penetration depth; bounded_within_0.01mm means the interval is no wider than that tolerance",
+        tolerance_mm:.Some(CONTACT_TOLERANCE_MM) }
+    if a.indices.is_empty() || b.indices.is_empty() { return result }
+    let lo = contact_gap_mm(contact_bounds(a),contact_bounds(b))
+    let hi = std.f64.MAX
+    let samples_a = feature_distance_scan(a,b,mut hi,mut result.tests)
+    let samples_b = feature_distance_scan(b,a,mut hi,mut result.tests)
+    result.samples = samples_a+samples_b
+    result.lower_mm = .Some(lo)
+    let upper = std.num.max(lo,1000.0*hi)
+    result.upper_mm = .Some(upper)
+    result.status = if upper-lo <= CONTACT_TOLERANCE_MM { "bounded_within_0.01mm" } else { "bounded_interval" }
+    result
+}
+
+priv fn feature_contact(parts: Vec<Part>, i: u64, j: u64) -> FeatureEvidence {
+    let infos = Vec.filled(parts.len(),ContactPartInfo { bounds:ContactBounds { lo:xyz(0.0,0.0,0.0),hi:xyz(0.0,0.0,0.0) },closed:false })
+    for k in [i,j] {
+        let part = parts[k]
+        let closed = part.mesh.indices.len()/3 <= FEATURE_FACE_TRIANGLES && contact_closed(part_quality(part))
+        infos[k] = ContactPartInfo { bounds:contact_bounds(part.mesh),closed }
+    }
+    let work = ContactWork { global_left:CONTACT_MAX_PAIR_TESTS,pair_left:0,done:0 }
+    let report = contact_pair(parts,infos,i,j,true,mut work)
+    FeatureEvidence { status:report.status.clone(),test_limit:CONTACT_MAX_PAIR_TESTS,tests:report.triangle_tests,
+        method:"bounded triangle SAT plus closed-mesh ray containment; topology closure checked on parts up to 32768 triangles",
+        uncertainty:"0.01 mm contact tolerance; surface contact is not penetration depth; open, ambiguous or exhausted checks can be unchecked",
+        tolerance_mm:.Some(CONTACT_TOLERANCE_MM),pair_contact:.Some(move report) }
+}
+
 priv fn contact_invalid(message: str) -> Invalid {
     Invalid { code:"E_CONTACT", message:message.clone() }
 }

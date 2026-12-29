@@ -142,6 +142,28 @@ Package the consumer and all imported `.bone` files together with their relative
 
 At most 32 distinct library files and 65,536 imported file bytes may be loaded. The sum of normalized import-path byte lengths is limited to 65,536, including repeated import statements. Function work, vertex, slot and depth limits apply cumulatively per document; see `rules function`. Inspect after changing any dependency: the project revision includes the imported paths and contents. A cached export uses the same dependency snapshot for its geometry key. Edits to a new directory require identical dependencies there, and never modify the original module. The GLB is self-contained output, not editable source; distribute the `.bone` files separately when recipients need to regenerate it.
 
+## Select a rim or inspect a region
+
+```sh
+./out/csbone rules feature evidence
+model=examples/b5-59-indexed-panel.bone
+./out/csbone feature "$model" C group:plate instance
+./out/csbone feature "$model" C one:plate_0_mirror list
+./out/csbone feature "$model" C one:plate_0_mirror loop:panel.through:keyway:0 --mesh compact
+./out/csbone feature "$model" C one:plate_0 face:+z
+./out/csbone feature "$model" C one:plate_0 seat face:+z 0,20,12,10
+./out/csbone feature "$model" C one:plate_0 seat face:+z 56,0,12,10
+./out/csbone feature "$model" C one:plate_0 opening loop:panel.through:keyway:0
+./out/csbone feature "$model" C one:plate_0 silhouette +z
+./out/csbone feature examples/b5-59-trimmed-sheet.bone C one:screen_mirror opening loop:sheet.trim:inlet:0
+```
+
+A loop key identifies a producer, a source name and a zero-based repeat within that operation. Use it together with the exact `one:NAME` scope, style and reported revision. A second operation with the same producer and source name is ambiguous; give it a distinct name. A removed instance or loop is an error. `face:+z` is instead a geometric predicate: it requires one outermost connected planar patch facing world +Z. Split patches fail rather than picking a triangle. Directions can also be given as a nonzero `x,y,z` vector. Feature queries do not edit the source or publish new attachment keys.
+
+To place a rectangular foot at `(u,v)`, use `origin_mm + u*x + v*z` from the returned face frame and align the foot's local +Y with the normal. For the unmirrored plate above, a 90° X rotation aligns the axes. The first `seat` query checks a 12 × 10 mm footprint; the second keeps the centre on the plate but runs an edge past it. The check uses the complete planar patch boundary, including holes; it is not a load or collision check. On a sheet loop, frame Y is the **projection axis**, not a seating normal.
+
+For two exact instances, use `distance one:OTHER` for a lower/upper mesh-surface distance interval, or `contact one:OTHER` for touching, overlap, separation or incomplete evidence. Opening and silhouette grids give sampled ray evidence; a clear grid does not certify continuous clearance. Reports include methods, limits and uncertainty. Use the same `--mesh` and `--max-triangles` options as the export you want to inspect. Output is bounded JSON, not mesh data or an image.
+
 ## Choose your next step
 
 - **Write a model:** `./out/csbone rules cylinder rotate` returns the syntax and prerequisites for those operations.
