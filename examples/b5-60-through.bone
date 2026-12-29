@@ -1,0 +1,8 @@
+model AngledPort
+paint casework = 0.28,0.30,0.33
+paint wall = 0.68,0.22,0.10
+param drill_x = -15mm
+volume housing casework = box 96mm,38mm,62mm,5mm
+volume drill wall = cylinder 7mm,65mm,0mm | offset drill_x,-10mm,0mm | rotate 0deg,0deg,-18deg
+volume port = cut housing,drill
+part body casework = boolean port

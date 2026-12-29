@@ -102,6 +102,42 @@ priv fn check_destination(libraries: Libraries, path: str, next: str) needs { st
     }
 }
 
+// Volume parts have one primitive per surviving source. Keep bindings in
+// lockstep with the order and material IDs of the GLB primitive slices.
+priv fn solid_bindings_json(doc: Document, style: str, rev: str, target: Option<str>) -> str fails { Invalid } {
+    let by_paint: Vec<Vec<PrimitiveUse>> = Vec.filled(doc.paints.len(),[])
+    for j in 0..doc.parts.len() {
+        let p = doc.parts[j]
+        if p.solid_part is .Some(s) {
+            let slices = boolean_slices(s,p.mesh.indices)
+            for k in 0..slices.len() {
+                let slice = slices[k]
+                let chart = p.mesh.charts[0].clone()
+                chart.index_count = slice.indices.len()
+                let mat = s.donors[slice.owner].material
+                by_paint[mat].push(PrimitiveUse { part:p.name.clone(),node:j,mesh:j,primitive:k,charts:[move chart] })
+            }
+        } else {
+            let charts = p.mesh.charts.clone()
+            if charts.is_empty() { charts.push(unknown_chart(0,p.mesh.indices.len())) }
+            by_paint[p.mesh.material].push(PrimitiveUse { part:p.name.clone(),node:j,mesh:j,primitive:0,charts:move charts })
+        }
+    }
+    let slots: Vec<MaterialSlot> = []
+    for i in 0..doc.paints.len() {
+        let name = doc.paints[i].name
+        let id = "paint:$name"
+        if target is .Some(key) && key != id { continue }
+        if by_paint[i].is_empty() { continue }
+        let slot = MaterialSlot { id:move id,paint:name.clone(),material:i,uses:by_paint[i].clone() }
+        for link in doc.links { if link.name == name { slot.binding = .Some(link.clone()) } }
+        slots.push(move slot)
+    }
+    if slots.is_empty() { fail Invalid { code:"E_SLOT",message:"expected an active paint slot ID" } }
+    std.json.encode(BindingReport { schema_version:1,generator:"Bone $VERSION",revision:rev.clone(),style:style.clone(),
+        texcoord:"TEXCOORD_0",u_direction:"TANGENT.xyz",v_direction:"TANGENT.w * cross(NORMAL, TANGENT.xyz)",slots:move slots })
+}
+
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Invalid, std.Malformed, std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("csbone $VERSION\n")?; return }
     if args.is_empty() || (args.len() == 1 && args[0] == "--help") { std.sys.Stdio.write_out(USAGE)?; return }
@@ -199,7 +235,10 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
         Invalid { code,message,detail } => fail Invalid { code,message:"${args[1]}: $message",detail },
     }
     if args[0] == "bindings" {
-        let report = bindings_json(d,args[2],project_revision(libraries,text),args.get_cloned(3))?
+        let solid = for p in d.parts { if p.solid_part.is_some() { break true } } else { false }
+        let rev = project_revision(libraries,text)
+        let target = args.get_cloned(3)
+        let report = if solid { solid_bindings_json(d,args[2],rev,target)? } else { bindings_json(d,args[2],rev,target)? }
         std.sys.Stdio.write_out("$report\n")?
         return
     }

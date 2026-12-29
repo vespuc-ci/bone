@@ -1,0 +1,10 @@
+model BoredBlockWithPlug
+paint casework = 0.28,0.30,0.33
+paint wall = 0.68,0.22,0.10
+paint insert = 0.23,0.54,0.31
+volume block casework = box 40mm,20mm,30mm,0mm
+volume bore wall = cylinder 4mm,24mm,0mm | offset 0mm,-2mm,0mm
+volume bored = cut block,bore
+volume sleeve insert = cylinder 6mm,10mm,0mm | offset 0mm,5mm,0mm
+volume joined = union bored,sleeve
+part body casework = boolean joined
