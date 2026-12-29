@@ -1,0 +1,9 @@
+model TrimmedScreen
+param width = 120mm
+param level = 3
+derive half = width / 2
+paint enamel = 0.19,0.46,0.35,0.41,0.20
+section grille = rounded 24mm,12mm,3mm
+row lower = -half,0mm,0mm; 0mm,0mm,12mm; half,0mm,0mm
+row upper = -half,64mm,0mm; 0mm,68mm,12mm; half,64mm,0mm
+part screen enamel = skin open,level,lower,upper; trim inlet,grille,z,-24mm,32mm | rotate 15deg,20deg,0deg | offset 85mm,0mm,0mm | mirror x
