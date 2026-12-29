@@ -1,0 +1,11 @@
+model WavePanel
+import = b5-62-sections.bone
+control width = 120mm
+control amplitude = 5mm
+control waves = 6
+range width = 80mm,160mm
+range amplitude = 1mm,8mm
+range waves = 3,8
+section flute = wave(width,3mm,amplitude,waves)
+paint finish = 0.15,0.42,0.55,0.2,0.35
+part panel finish = extrude flute,140mm

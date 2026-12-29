@@ -1,0 +1,4 @@
+# Source-only reusable section functions. No consumer parameters are captured.
+function wave w:length h:length a:length n:scalar -> section = for k in 96; let t:scalar ifpos(47.5-k,k/47,(95-k)/47); let x:length w*(t-0.5); let side:length ifpos(47.5-k,h/2,0mm-h/2); let y:length a*cos(360deg*n*t) + side; yield rotate(x,y,4deg)
+# A second independently authored tool: a smooth radial ring with lobes.
+function scallop r:length a:length n:scalar -> section = for k in 64; let t:angle 360deg*k/64; let d:length a*cos(t*n); yield rotate(r+d,0mm,t)

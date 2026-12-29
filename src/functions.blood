@@ -14,12 +14,13 @@ priv struct FunctionExpr { text: str = "", names: u64 = 0 }
 priv struct FunctionArg { name: str, kind: u64 }
 priv struct FunctionLet { arg: FunctionArg, exprs: Vec<FunctionExpr> }
 priv struct SectionFunction {
-    name: str, line: u64, scope: u64, bytes: u64, formals: Vec<FunctionArg> = [],
+    name: str, file: str, line: u64, scope: u64, bytes: u64, formals: Vec<FunctionArg> = [],
     locals: Vec<FunctionLet> = [], setup: u64 = 0, index: str = "", count: FunctionExpr = FunctionExpr {},
     target: u64 = 0, args: Vec<FunctionExpr> = []
 }
 priv struct SectionFunctions {
-    ids: Map<str,u64> = Map.new(), defs: Vec<SectionFunction> = [], budget: FunctionBudget = FunctionBudget {}
+    ids: Map<str,u64> = Map.new(), defs: Vec<SectionFunction> = [], budget: FunctionBudget = FunctionBudget {},
+    visible: Set<str> = Set.new()
 }
 
 priv fn function_spend(mut left: u64, each: u64, count: u64, label: str, cap: u64, line: u64) fails { Invalid } {
@@ -69,12 +70,12 @@ priv fn function_actuals(text: str, open: u64, line: u64) -> Vec<FunctionExpr> f
     result
 }
 
-priv fn define_function(mut functions: SectionFunctions, head: Vec<str>, body: str, scope: u64, line: u64) fails { Invalid } {
+priv fn define_function(mut functions: SectionFunctions, head: Vec<str>, body: str, scope: u64, file: str, line: u64) fails { Invalid } {
     let n = head.len()
     if n < 4 || head[n-2] != "->" || head[n-1] != "section" {
         fail problem(line,"expected function name [name:kind ...] -> section = body")
     }
-    let def = SectionFunction { name:head[1].clone(),line,scope,bytes:body.len() }
+    let def = SectionFunction { name:head[1].clone(),file:file.clone(),line,scope,bytes:body.len() }
     for i in 2..n-2 {
         let arg = function_arg(head[i],line)?
         for prior in def.formals {
@@ -117,6 +118,12 @@ priv fn define_function(mut functions: SectionFunctions, head: Vec<str>, body: s
         // other resolved edge points backwards, so indirect cycles cannot form.
         def.target = if target == def.name { functions.defs.len() }
             else { functions.ids.lookup(target) ?? fail problem(line,"'${def.name}' calls '$target': define the target before use") }
+        if !file.is_empty() && def.target < functions.defs.len() {
+            let origin = functions.defs[def.target].file
+            if origin != file && !functions.visible.contains(origin) {
+                fail problem(line,"function '$target' is defined in '$origin'; import its module before use")
+            }
+        }
     } else {
         let (op,term) = command(tail)
         let open = function_open(term)
@@ -165,7 +172,8 @@ priv fn function_point(args: Vec<FunctionExpr>, vars: [Binding], lexical: [Bindi
 priv fn function_trace(def: SectionFunction, move e: Invalid) -> Invalid {
     let d = (move e.detail) ?? Diagnostic { line:def.line }
     if !d.definition_id.starts_with("function:") { d.definition_id = "function:${def.name}" }
-    Invalid { code:"E_FUNCTION",message:"'${def.name}' (definition line ${def.line}): ${e.message}",detail:.Some(move d) }
+    let location = if def.file.is_empty() { "line ${def.line}" } else { "${def.file}:${def.line}" }
+    Invalid { code:"E_FUNCTION",message:"'${def.name}' (definition $location): ${e.message}",detail:.Some(move d) }
 }
 
 priv fn invoke_function(defs: Vec<SectionFunction>, id: u64, actuals: Vec<FunctionExpr>, caller: [Binding], caller_scope: [Binding],

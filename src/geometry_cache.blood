@@ -4,7 +4,7 @@ namespace bone
 // packed vertex/index bytes and their layout before any texture scaling.
 // A binding's value can change without invalidating the slot or its geometry.
 priv fn geometry_key(text: str, style: str, links: Vec<MaterialLink>) -> str {
-    let source = "bone-geometry-3:$VERSION:$style\n"
+    let source = "bone-geometry-4:$VERSION:$style\n"
     let at: u64 = 0
     for link in links {
         source.push(text[at..link.source.start_byte])

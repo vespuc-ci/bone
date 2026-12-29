@@ -41,6 +41,101 @@ priv fn selection(libraries: Libraries, text: str, style: str, target: Option<st
     std.json.encode(Selection { schema_version:1,style:style.clone(),revision:project_revision(libraries,text),parts:move rows,frames:move doc.frames })
 }
 
+priv fn feature_values(arg: str, count: u64) -> Vec<f64> fails { Invalid } {
+    let fields = arg.split(",")
+    let err = feature_error("E_FEATURE_QUERY","expected $count comma-separated finite numbers (bare mm for a seat; absolute value ≤ 1000000000)")
+    if fields.len() != count { fail move err }
+    let values: Vec<f64> = []
+    for f in fields {
+        let v = std.num.parse_f64(f) ?? fail err.clone()
+        if !std.f64.is_finite(v) || std.f64.abs(v) > 1000000000.0 { fail move err }
+        values.push(v)
+    }
+    values
+}
+
+priv fn feature_exact(doc: Document, target: str) -> u64 fails { Invalid } {
+    if !target.starts_with("one:") { fail feature_error("E_FEATURE_QUERY","choose one:NAME from select; use feature ... group:NAME instance to discover expanded instances") }
+    let ids = selected(doc,target)?
+    if ids.len() != 1 { fail feature_error("E_FEATURE_AMBIGUOUS","'$target' is not a unique exact instance; use select to inspect the scope") }
+    ids[0]
+}
+
+// argv tail starts with the scope. Main owns filesystem and CLI dispatch.
+priv fn feature_json(libraries: Libraries, text: str, style: str, tail: Vec<str>) -> str fails { Invalid } {
+    let usage = feature_error("E_FEATURE_QUERY","use feature MODEL A|C SCOPE instance|list|LOOP|FACE|opening LOOP|seat FACE U,V,W,D|distance ONE|contact ONE|silhouette DIRECTION [--mesh full|compact] [--max-triangles N]")
+    if tail.len() < 2 { fail move usage }
+    let scope = tail[0]
+    let query = tail[1]
+    let positional: u64 = match query {
+        "opening" | "distance" | "contact" | "silhouette" => 3,
+        "seat" => 4,
+        _ => 2,
+    }
+    if tail.len() < positional || tail.len() > positional+4 || (tail.len()-positional)%2 != 0 { fail move usage }
+    for k in 0..positional { if tail[k].starts_with("--") || tail[k].len() > 512 { fail move usage } }
+    let opts = BakeOptions { generate:false }
+    let seen: Set<str> = Set.new()
+    for k in 0..((tail.len()-positional)/2) {
+        let key = tail[positional+2*k]
+        let value = tail[positional+2*k+1]
+        if !seen.insert(key.clone()) { fail move usage }
+        if key == "--mesh" && (value == "full" || value == "compact") { opts.mesh = value.clone() }
+        else if key == "--max-triangles" {
+            opts.limit = .Some(std.num.parse_u64(value) ?? fail feature_error("E_BUDGET","expected a nonnegative integer triangle limit"))
+        } else { fail move usage }
+    }
+    let loops_needed = query == "list" || query == "opening" || query.starts_with("loop:")
+    let doc = mesh_document_features(libraries,text,style,false,opts.mesh == "compact",loops_needed)?
+    let triangles: u64 = 0
+    for p in doc.parts { triangles += p.mesh.indices.len()/3 }
+    enforce_budget(opts,triangles)?
+    let report = FeatureReport { style:style.clone(),revision:project_revision(libraries,text),mesh:opts.mesh.clone(),scope:scope.clone(),query:query.clone() }
+    if query == "instance" && scope.starts_with("group:") {
+        let ids = selected(doc,scope)?
+        report.status = "candidates"
+        report.candidate_count = ids.len()
+        for k in 0..std.num.min(ids.len(),FEATURE_MAX_ROWS) { report.candidates.push(doc.picks[ids[k]].instance.clone()) }
+    } else {
+        let i = feature_exact(doc,scope)?
+        if query == "instance" {
+            report.matches.push(feature_instance(doc,i)?)
+        } else if query == "list" || query == "opening" || query.starts_with("loop:") {
+            let loops = feature_loops(doc,doc.parts[i].name)
+            if query == "list" {
+                report.status = "candidates"
+                report.candidate_count = loops.len()
+                for k in 0..std.num.min(loops.len(),FEATURE_MAX_ROWS) { report.candidates.push(feature_key(loops[k])) }
+            } else {
+                let f = loops[feature_find_loop(loops,if query == "opening" { tail[2].clone() } else { query.clone() })?]
+                let row = feature_loop_match(doc,i,f)
+                if query == "opening" { report.evidence = .Some(feature_opening(doc.parts,i,f,feature_point(row.frame.origin_mm))?) }
+                report.matches.push(row)
+            }
+        } else if query == "seat" || query.starts_with("face:") {
+            let key = if query == "seat" { tail[2].clone() } else { query.clone() }
+            let f = feature_face(doc,i,key)?
+            report.matches.push(feature_face_match(doc,i,key,f))
+            if query == "seat" {
+                let fields = feature_values(tail[3],4)?
+                if fields[2] <= 0.0 || fields[3] <= 0.0 { fail feature_error("E_FEATURE_QUERY","seat width and depth must be positive mm") }
+                report.evidence = .Some(feature_seat(f,fields))
+            }
+        } else if query == "silhouette" {
+            let (row,evidence) = feature_silhouette(doc,i,tail[2])?
+            report.matches.push(row)
+            report.evidence = .Some(evidence)
+        } else if query == "distance" || query == "contact" {
+            let j = feature_exact(doc,tail[2])?
+            if i == j { fail feature_error("E_FEATURE_QUERY","use two distinct one:NAME instances") }
+            report.matches.push(feature_instance(doc,i)?)
+            report.matches.push(feature_instance(doc,j)?)
+            report.evidence = .Some(if query == "distance" { feature_distance(doc.parts[i].mesh,doc.parts[j].mesh) } else { feature_contact(doc.parts,i,j) })
+        } else { fail move usage }
+    }
+    std.json.encode(report)
+}
+
 // A lock covers resolved geometry in the active style, not a declaration string.
 priv fn same_geometry(before: Document, i: u64, after: Document, j: u64) -> bool {
     let a = before.picks[i]
