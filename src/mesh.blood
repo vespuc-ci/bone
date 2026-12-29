@@ -164,6 +164,10 @@ priv fn radial_mesh(points: Vec<Point>, curve: Meridian, folds: f64, mat: u64) -
 }
 
 priv fn loop_mesh(points: Vec<Point>, radius: f64, offset: f64, mat: u64) -> Mesh fails { Invalid } {
+    oriented_loop(points,radius,offset,UP,mat)?
+}
+
+priv fn oriented_loop(points: Vec<Point>, radius: f64, offset: f64, axis: Point, mat: u64) -> Mesh fails { Invalid } {
     let count = points.len()
     if count < 3 {
         fail Invalid { code: "E_RANGE", message: "loop_mesh: contour needs at least three points" }
@@ -188,7 +192,7 @@ priv fn loop_mesh(points: Vec<Point>, radius: f64, offset: f64, mat: u64) -> Mes
         let angle = TAU*j.to_f64()/sides.to_f64()
         for i in 0..count {
             let t = tangent(points, 0, i, count)
-            let out = unit(cross(UP, t))
+            let out = unit(cross(axis, t))
             let up = cross(t, out)
             // The tube centre sits offset*radius out from the contour; the
             // circle around it may be partly buried in the surface it binds.

@@ -11,6 +11,11 @@ priv fn tape_cuts(mut cuts: Vec<f64>, a: f64, b: f64, spans: u64) {
 }
 
 priv fn tape_gaps(patch: Patch, u: f64, v: f64, end_u: f64, end_v: f64, line: u64) fails { Invalid } {
+    for cut in patch.net.openings {
+        let a = xyz(patch_grid(u,patch.net.cols-1),patch_grid(v,patch.net.rows-1),0.0)
+        let b = xyz(patch_grid(end_u,patch.net.cols-1),patch_grid(end_v,patch.net.rows-1),0.0)
+        if crosses_ring(cut.grid,a,b) { fail problem(line,"tape path touches or crosses trim '${cut.name}'") }
+    }
     if patch.net.holes.is_empty() { return }
     let cuts: Vec<f64> = [0.0,1.0]
     let spans = if patch.net.closed { patch.net.cols } else { patch.net.cols-1 }
