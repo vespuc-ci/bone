@@ -1,0 +1,20 @@
+# Open-bottom instrument housing with a machined, perforated lid.
+model VentHousing
+control width = 164mm
+range width = 150mm,200mm
+param black = 0.08
+style A black = 0.2
+paint lidMetal = 0.15,0.29,0.32,0.62,0.38
+paint casework = 0.19,0.34,0.36,0.32,0.5
+paint mountMetal = black,black,black,0.45,0.54
+section lidBlank = rounded width,92mm,9mm
+section vent = circle 6mm
+
+part chassis mountMetal = frame | at 0mm,24mm,0mm
+part lid lidMetal = panel lidBlank,5mm; through vent,-28mm,0mm,3,28mm,0mm; edge top bevel 0.8mm; edge vent fillet 0.9mm | follow chassis.start
+part frontWall casework = box width-14mm,24mm,3mm,0mm | follow chassis.start,0mm,-24mm,43mm
+part rearWall casework = box width-14mm,24mm,3mm,0mm | follow chassis.start,0mm,-24mm,-43mm
+part leftRail mountMetal = box 8mm,20mm,83mm,0mm | follow chassis.start,12mm-width/2,-24mm,0mm
+part rightRail mountMetal = box 8mm,20mm,83mm,0mm | follow chassis.start,width/2-12mm,-24mm,0mm
+part bush mountMetal = cylinder 5mm,4mm,0mm | follow leftRail.end,0mm,0mm,-31mm | linear 2,0mm,0mm,62mm
+part bushRight mountMetal = cylinder 5mm,4mm,0mm | follow rightRail.end,0mm,0mm,-31mm | linear 2,0mm,0mm,62mm

@@ -135,7 +135,7 @@ priv fn solid_bindings_json(doc: Document, style: str, rev: str, target: Option<
     }
     if slots.is_empty() { fail Invalid { code:"E_SLOT",message:"expected an active paint slot ID" } }
     std.json.encode(BindingReport { schema_version:1,generator:"Bone $VERSION",revision:rev.clone(),style:style.clone(),
-        texcoord:"TEXCOORD_0",u_direction:"TANGENT.xyz",v_direction:"TANGENT.w * cross(NORMAL, TANGENT.xyz)",slots:move slots })
+        texcoord:"TEXCOORD_0",u_direction:"TANGENT.xyz",v_direction:"-TANGENT.w * cross(NORMAL, TANGENT.xyz)",slots:move slots })
 }
 
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Invalid, std.Malformed, std.sys.IoError } {

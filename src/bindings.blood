@@ -58,6 +58,6 @@ priv fn bindings_json(doc: Document, style: str, rev: str, target: Option<str>) 
     std.json.encode(BindingReport {
         schema_version:1, generator:"Bone $VERSION", revision:rev.clone(), style:style.clone(),
         texcoord:"TEXCOORD_0", u_direction:"TANGENT.xyz",
-        v_direction:"TANGENT.w * cross(NORMAL, TANGENT.xyz)", slots:move slots
+        v_direction:"-TANGENT.w * cross(NORMAL, TANGENT.xyz)", slots:move slots
     })
 }
