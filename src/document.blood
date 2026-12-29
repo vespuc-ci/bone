@@ -12,6 +12,7 @@ priv struct Mount { key: str, at: Point, rotation: Point }
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Volume { solid: BooleanSolid, line: u64 }
 priv struct Document {
+    topologies: Map<str,Topology> = Map.new(),
     volumes: Map<str,Volume> = Map.new(), volume_triangles: u64 = 0,
     collect_features: bool = false, feature_loops: Map<str,Vec<FeatureLoop>> = Map.new(),
     patches: Map<str,Patch> = Map.new(),
@@ -235,6 +236,11 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     if kind == "panel" { return feature_panel_shape(args,doc,vars,mat,line)? }
     if kind == "tape" { return tape(args,doc,vars,mat,line)? }
     if kind == "binding" { return edge_binding(args,doc,vars,mat,line)? }
+    if kind == "topology" {
+        identifier(args,line)?
+        let .Some(t) = doc.topologies.get_view(args) else { fail problem(line,"unknown earlier topology '$args'") }
+        return topology_shape(t,mat,line)?
+    }
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
     let origin = xyz(0.0,0.0,0.0)
     if kind == "frame" {
@@ -330,16 +336,21 @@ priv fn define_volume(mut doc: Document, h: Vec<str>, body: str, line: u64) fail
         let op: BooleanOp = if kind == "cut" { .Cut } else if kind == "union" { .Union } else { .Intersect }
         boolean_compose(op,left.solid,right.solid)?
     } else {
-        if h.len() != 3 || !(kind == "box" || kind == "cylinder" || kind == "cone" || kind == "sphere") {
-            fail problem(line,"volume name paint = box|cylinder|cone|sphere dimensions")
+        if h.len() != 3 || !(kind == "box" || kind == "cylinder" || kind == "cone" || kind == "sphere" || kind == "topology") {
+            fail problem(line,"volume name paint = box|cylinder|cone|sphere dimensions or topology name")
         }
         let mat = paint_index(doc.paints,h[2],line)?
         if doc.paints[mat].texture != "plain" {
             fail boolean_error("E_SOLID_MATERIAL","volumes require plain paint")
         }
         // A sampling preset must not change the result of a solid operation.
-        let geom = primitive_shape(kind,args.split(","),doc.vars,mat,line,doc.simple,false)?
-        boolean_from_mesh(geom.mesh,h[1],geom.start,geom.end)?
+        if kind == "topology" {
+            let geom = geometry(clauses[0],doc,doc.vars,mat,line)?
+            topology_solid(geom,h[1])?
+        } else {
+            let geom = primitive_shape(kind,args.split(","),doc.vars,mat,line,doc.simple,false)?
+            boolean_from_mesh(geom.mesh,h[1],geom.start,geom.end)?
+        }
     }
     let offset = xyz(0.0,0.0,0.0)
     let rotation = offset
@@ -382,7 +393,7 @@ priv fn boolean_paint(doc: Document, name: str) -> bool {
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape","binding","boolean"]
+    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape","binding","boolean","topology"]
     shapes.contains(kind)
 }
 
@@ -430,6 +441,46 @@ priv fn part_pattern(op: str, arg: str, vars: Vec<Binding>, line: u64) -> Patter
         }
     }
     pattern
+}
+
+priv fn topology_output_precision(mesh: Mesh, b: Basis, shift: Point, start: Point, name: str) fails { Invalid } {
+    let .Some(info) = mesh.topology else { return }
+    let local = Vec.with_capacity<Point>(mesh.points.len())
+    let normals = Vec.with_capacity<Point>(mesh.points.len())
+    let positions: Map<BooleanCell,u64> = Map.new()
+    let origin = mul(start,0.001)
+    let reflected = dot(cross(b.x,b.y),b.z) < 0.0
+    for i in 0..mesh.points.len() {
+        let p = mesh.points[i]
+        let world = add(transform(b,p),shift)
+        // Match both conversions: finish_mesh rounds world positions first,
+        // then glTF packs node-local positions relative to the placed start.
+        let q = glb_local_position(xyz(exported(world.x),exported(world.y),exported(world.z)),origin,b)
+        if !quality_finite(q) { fail Invalid { code:"E_TOPOLOGY_PRECISION",message:"$name: non-finite local glTF position" } }
+        let key = boolean_position_key(q)
+        if positions.get_cloned(key) is .Some(prior) {
+            let u = mesh.points[prior]
+            // Authored coincident points and render seams are intentional.
+            // Only reject a new coincidence introduced by placement/packing.
+            if u.x != p.x || u.y != p.y || u.z != p.z {
+                fail Invalid { code:"E_TOPOLOGY_PRECISION",message:"$name: distinct positions of physical vertices ${info.ids[prior]},${info.ids[i]} merge in the placed glTF mesh" }
+            }
+        } else { positions.insert(key,i) }
+        local.push(q)
+        normals.push(glb_local_vector(transform(b,mesh.normals[i]),b))
+    }
+    for i in 0..mesh.indices.len()/3 {
+        let k = 3*i
+        // The GLB index stream undoes the world winding swap for an odd
+        // reflection; test the same local order against the local normals.
+        let a = mesh.indices[if reflected { k+1 } else { k }].to_u64()
+        let d = mesh.indices[if reflected { k } else { k+1 }].to_u64()
+        let c = mesh.indices[k+2].to_u64()
+        let area = cross(sub(local[d],local[a]),sub(local[c],local[a]))
+        if length(area) < QUALITY_MIN_FACE_LENGTH || dot(area,add(normals[a],add(normals[d],normals[c]))) <= 0.0 {
+            fail Invalid { code:"E_TOPOLOGY_PRECISION",message:"$name: topology face $i collapses or reverses in the placed glTF mesh" }
+        }
+    }
 }
 
 priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, clauses: Vec<str>, pattern: Pattern, index: u64, flip: str, line: u64, mount: Option<Mount>) fails { Invalid } {
@@ -604,6 +655,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     if s.virtual { return }
     if doc.collect_features { record_feature_loops(mut doc,name,std.mem.take(mut s.feature_loops),b,shift) }
     if doc.parts.len() >= 512 { fail problem(line,"part limit exceeded") }
+    topology_output_precision(s.mesh,b,shift,start,name)?
     for p in mut s.mesh.points { p = add(transform(b,p),shift) }
     for n in mut s.mesh.normals { n = transform(b,n) }
     for t in mut s.mesh.tangents { t = transform(b,t) }
@@ -976,6 +1028,10 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     } else if op == "section" && h.len() == 2 {
         let s = read_function_section(mut doc.functions,body,doc.vars,line)?
         doc.sections.insert(name.clone(),move s)
+    } else if op == "topology" && h.len() == 2 {
+        if doc.recipes.contains("topology") { fail problem(line,"topology declarations cannot coexist with component 'topology'; rename the component") }
+        let t = read_topology(mut doc.functions,body,doc.vars,line)?
+        doc.topologies.insert(name.clone(),move t)
     } else if op == "path" && h.len() == 2 {
         let rail = read_path(body,doc.vars,line)?
         doc.paths.insert(name.clone(),move rail)
@@ -1002,7 +1058,8 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
             args.push(h[i].clone())
         }
         let (kind,_) = command(body)
-        if builtin(name) { fail problem(line,"component shadows built-in shape '$name'") }
+        if name == "topology" && doc.topologies.len() > 0 { fail problem(line,"component 'topology' cannot coexist with topology declarations; rename the component") }
+        if builtin(name) && name != "topology" { fail problem(line,"component shadows built-in shape '$name'") }
         if !builtin(kind) || body.contains("|") { fail problem(line,"component root requires a built-in shape or frame") }
         doc.current_component = name.clone()
         doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line,

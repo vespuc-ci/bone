@@ -77,6 +77,15 @@ priv fn section_check_ring(r: Vec<Point>, outer: bool, line: u64) fails { Invali
     }
 }
 
+priv fn section_rings_contact(a: Vec<Point>, b: Vec<Point>) -> bool {
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            if section_contact(a[i],a[(i+1)%a.len()],b[j],b[(j+1)%b.len()]) { return true }
+        }
+    }
+    false
+}
+
 // Interpolated rings must already have the original winding. Never repair a flip.
 priv fn validate_section(rings: Vec<Vec<Point>>, line: u64) fails { Invalid } {
     if rings.is_empty() || rings.len() > SECTION_RINGS { fail problem(line,"section needs 1..$SECTION_RINGS rings including the outer ring") }
@@ -86,15 +95,7 @@ priv fn validate_section(rings: Vec<Vec<Point>>, line: u64) fails { Invalid } {
         if count > SECTION_VERTICES { fail problem(line,"section exceeds $SECTION_VERTICES total vertices") }
         section_check_ring(rings[i],i == 0,line)?
         for j in 0..i {
-            let n = rings[i].len()
-            let m = rings[j].len()
-            for k in 0..n {
-                for h in 0..m {
-                    if section_contact(rings[i][k],rings[i][(k+1)%n],rings[j][h],rings[j][(h+1)%m]) {
-                        fail problem(line,"section rings must not touch or cross")
-                    }
-                }
-            }
+            if section_rings_contact(rings[i],rings[j]) { fail problem(line,"section rings must not touch or cross") }
             let inside = section_inside(rings[j],rings[i][0])
             if j == 0 && !inside { fail problem(line,"section hole must be inside the outer ring") }
             if j != 0 && (inside || section_inside(rings[i],rings[j][0])) { fail problem(line,"section holes cannot nest") }

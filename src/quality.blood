@@ -7,6 +7,9 @@ priv const QUALITY_UNIT_TOLERANCE: f64 = 0.0001
 priv const QUALITY_ORTHOGONALITY_TOLERANCE: f64 = 0.000001
 priv const QUALITY_MIN_FACE_LENGTH: f64 = 0.00000000000001
 
+@derive(Copy, std.Json)
+priv struct PhysicalQuality { vertices: u64, seam_vertices: u64, components: u64, closed: bool }
+
 @derive(std.Json)
 priv struct PartQuality {
     name: str,
@@ -29,6 +32,7 @@ priv struct PartQuality {
     non_orthogonal_tangents: u64,
     shading_disagreements: u64,
     shading_unchecked_triangles: u64,
+    @std.Json(omit_empty) physical_topology: Option<PhysicalQuality> = .None,
     guidance: Vec<str>
 }
 
@@ -101,6 +105,10 @@ priv fn quality_face(a: u64, b: u64, c: u64) -> QualityFace {
 priv fn part_quality(part: Part) -> PartQuality {
     let triangles = part.mesh.indices.len()/3
     let vertices = part.mesh.points.len()
+    let physical: Option<PhysicalQuality> = if part.mesh.topology is .Some(info) {
+        .Some(PhysicalQuality { vertices:info.vertices,seam_vertices:vertices-info.vertices,
+            components:info.components,closed:info.boundary_edges == 0 })
+    } else { .None }
     let weld = Vec.with_capacity<u64>(vertices)
     let buckets: Map<QualityCell,Vec<u64>> = Map.new()
     let unique_positions: u64 = 0
@@ -129,6 +137,7 @@ priv fn part_quality(part: Part) -> PartQuality {
         candidates.push(i)
         buckets.insert(cell,move candidates)
     }
+    let ids = if part.mesh.topology is .Some(info) { info.ids.clone() } else { move weld }
 
     let nonfinite_normals: u64 = 0
     let non_unit_normals: u64 = 0
@@ -169,9 +178,9 @@ priv fn part_quality(part: Part) -> PartQuality {
         if !finite_face {
             topology_unchecked_triangles += 1
         } else {
-            let a = weld[ai]
-            let b = weld[bi]
-            let c = weld[ci]
+            let a = ids[ai]
+            let b = ids[bi]
+            let c = ids[ci]
             if a == b || b == c || c == a { welded_degenerate_triangles += 1 }
             let face = quality_face(a,b,c)
             let previous = faces.get_cloned(face) ?? 0
@@ -243,7 +252,7 @@ priv fn part_quality(part: Part) -> PartQuality {
         duplicate_triangles, welded_degenerate_triangles, topology_unchecked_triangles,
         nonfinite_positions, nonfinite_normals, non_unit_normals,
         nonfinite_tangents, non_unit_tangents, non_orthogonal_tangents,
-        shading_disagreements, shading_unchecked_triangles, guidance
+        shading_disagreements, shading_unchecked_triangles, physical_topology:move physical, guidance
     }
 }
 
@@ -280,6 +289,12 @@ priv fn mesh_quality(parts: Vec<Part>, style: str, opts: BakeOptions) -> MeshQua
         "A shading disagreement has at least one corner with dot(unit geometric face normal, corner normal) <= 0; non-finite or zero-normal/degenerate faces are counted as unchecked.",
         "No collision, self-intersection, printability, global watertightness or aesthetic verdict is implied."
     ]
+    for report in reports {
+        if report.physical_topology.is_some() {
+            coverage.push("Where physical_topology is present, edge and face topology uses authored vertex IDs, not position welding. unique_positions and welded_seam_vertices remain positional measurements. closed means no boundary edges, not certified volume.")
+            break
+        }
+    }
 
     MeshQuality { schema_version:1, style:style.clone(), mesh:opts.mesh.clone(), triangles, vertices, parts:move reports, contacts, coverage }
 }

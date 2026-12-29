@@ -1,0 +1,7 @@
+model RecessedMountingPlate
+# Service notch at one end; the keyed through-slot follows the plate reach.
+param reach = 92mm
+paint gray = 0.42,0.42,0.42,0,0.55
+section stock = 0mm:0mm,reach:0mm,reach:14mm,(reach-16mm):14mm,(reach-16mm):31mm,reach:31mm,reach:46mm,0mm:46mm
+section keyway = -8mm:-6mm,8mm:-6mm,8mm:0mm,3mm:0mm,3mm:7mm,-8mm:7mm
+part plate gray = panel stock,5mm; through keyway,reach-28mm,23mm; edge top fillet 0.7mm; edge keyway chamfer 0.6mm
