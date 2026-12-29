@@ -47,7 +47,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone quality MODEL A|C [GEOMETRY] [--contact FIRST:SECOND]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nGEOMETRY: [--mesh full|compact] [--max-triangles N]\nOPTIONS: [GEOMETRY] [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone quality MODEL A|C [GEOMETRY] [--contact FIRST:SECOND]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone feature MODEL A|C one:NAME QUERY [ARGS...] [GEOMETRY]\nQUERY: instance | list | loop:OP:NAME:INDEX | face:DIRECTION | seat FACE U,V,W,D | opening LOOP | distance ONE | contact ONE | silhouette DIRECTION\nUse group:NAME instance to discover instances; see rules feature evidence for units, directions and limits.\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nGEOMETRY: [--mesh full|compact] [--max-triangles N]\nOPTIONS: [GEOMETRY] [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -116,6 +116,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     let context = args[0] == "context"
     let valid = match args[0] {
         "select" => args.len() == 3 || args.len() == 4,
+        "feature" => args.len() >= 5 && args.len() <= 11,
         "model" => args.len() == 9,
         "check" | "quality" => args.len() >= 3,
         "inspect" => args.len() == 3,
@@ -133,6 +134,11 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     let source = std.sys.Fs.read_regular_bounded(args[1], DOCUMENT_LIMIT)?
     let text = source.to_str()?
     let libraries = load_libraries(args[1],text)?
+    if args[0] == "feature" {
+        let report = feature_json(libraries,text,args[2],args.slice(3,args.len()))?
+        std.sys.Stdio.write_out("$report\n")?
+        return
+    }
     if args[0] == "select" {
         let report = selection(libraries,text,args[2],args.get_cloned(3))?
         std.sys.Stdio.write_out("$report\n")?

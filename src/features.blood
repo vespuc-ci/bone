@@ -1,0 +1,619 @@
+namespace bone
+
+priv const FEATURE_MAX_ROWS: u64 = 64
+priv const FEATURE_FACE_TRIANGLES: u64 = 32768
+priv const FEATURE_WORK: u64 = 1000000
+priv const FEATURE_PLANE_MM: f64 = 0.001
+
+// Loop keys use a producer operation, its source name and the index within
+// that operation's repeat. Two clauses with the same operation/name are
+// deliberately ambiguous; their relative order is not a persistent ID.
+priv struct FeatureLoop {
+    op: str, name: str, index: u64, points: Vec<Point>, axes: Basis,
+    throat: Vec<Point> = []
+}
+
+priv fn feature_panel_shape(args: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let p = read_panel(args,doc,vars,line)?
+    let s = panel_shape(p,mat,line)?
+    if !doc.collect_features { return s }
+    let axes = Basis { x:RIGHT,y:UP,z:FRONT }
+    for side in ["top","bottom"] {
+        let top = side == "top"
+        let radius = if top { p.top.size } else { p.bottom.size }
+        let y = if top { p.height } else { 0.0 }
+        let points = feature_panel_ring(rim_offset(p.stock,-radius,line)?,y)
+        let frame = if top { axes.clone() } else { Basis { x:RIGHT,y:mul(UP,-1.0),z:mul(FRONT,-1.0) } }
+        s.feature_loops.push(FeatureLoop { op:"panel.stock",name:side.clone(),index:0,points,axes:frame })
+    }
+    let at: u64 = 0
+    let clauses = args.split(";")
+    for k in 1..clauses.len() {
+        let (op,body) = command(clauses[k])
+        if op == "edge" { continue }
+        let fields = section_args(body,line)?
+        let base: u64 = if op == "through" { 3 } else { 4 }
+        let count: u64 = if fields.len() == base { 1 } else { quantity(fields[base],vars,0,line)?.to_u64() }
+        for i in 0..count {
+            let d = p.details[at]
+            let points = feature_panel_ring(rim_offset(d.ring,d.rim.size,line)?,p.height)
+            // The mouth identifies the feature; the unexpanded back ring
+            // defines the clear channel even when the mouth has a rim treatment.
+            let throat = if op == "through" { feature_panel_ring(d.ring,0.0) } else { Vec.new<Point>() }
+            s.feature_loops.push(FeatureLoop { op:"panel.$op",name:d.name.clone(),index:i,points,axes:axes.clone(),throat })
+            at += 1
+        }
+    }
+    s
+}
+
+priv fn feature_panel_ring(ring: Vec<Point>, y: f64) -> Vec<Point> {
+    let points: Vec<Point> = []
+    // Same x/y section coordinates as section_cap(level_frame(...)).
+    for p in ring { points.push(xyz(p.x,y,-p.y)) }
+    points
+}
+
+priv fn feature_place_ring(mut points: Vec<Point>, b: Basis, shift: Point) {
+    for p in mut points {
+        let q = add(transform(b,p),shift)
+        p = mul(xyz(exported(q.x),exported(q.y),exported(q.z)),1000.0)
+    }
+}
+
+priv fn feature_place_loop(mut f: FeatureLoop, b: Basis, shift: Point) {
+    feature_place_ring(mut f.points,b,shift)
+    feature_place_ring(mut f.throat,b,shift)
+    f.axes = Basis { x:transform(b,f.axes.x),y:transform(b,f.axes.y),z:transform(b,f.axes.z) }
+}
+
+priv fn record_feature_loops(mut doc: Document, name: str, move loops: Vec<FeatureLoop>, b: Basis, shift: Point) {
+    if loops.is_empty() { return }
+    for f in mut loops { feature_place_loop(mut f,b,shift) }
+    doc.feature_loops.insert(name.clone(),move loops)
+}
+
+priv fn feature_axis(axis: str) -> Point {
+    if axis.ends_with("x") { return RIGHT }
+    if axis.ends_with("y") { return UP }
+    FRONT
+}
+
+priv fn feature_basis(x: Point, y: Point) -> Basis {
+    let u = unit(sub(x,mul(y,dot(x,y))))
+    Basis { x:u,y,z:cross(u,y) }
+}
+
+priv fn feature_loops(doc: Document, name: str) -> Vec<FeatureLoop> {
+    let loops = doc.feature_loops.get_cloned(name) ?? Vec.new<FeatureLoop>()
+    if doc.patches.get_view(name) is .Some(patch) {
+        for cut in patch.net.openings {
+            let y = feature_axis(cut.axis)
+            let b = feature_basis(if cut.axis == "x" { FRONT } else { RIGHT },y)
+            let f = FeatureLoop { op:"sheet.trim",name:cut.name.clone(),index:0,points:cut.rim.clone(),axes:b }
+            feature_place_loop(mut f,patch.basis,patch.shift)
+            loops.push(move f)
+        }
+    }
+    loops
+}
+
+priv fn feature_operation(f: FeatureLoop) -> str { "${f.op}:${f.name}" }
+priv fn feature_key(f: FeatureLoop) -> str { "loop:${feature_operation(f)}:${f.index}" }
+priv fn feature_error(code: str, message: str) -> Invalid { Invalid { code:code.clone(),message:message.clone() } }
+
+priv fn feature_find_loop(loops: Vec<FeatureLoop>, key: str) -> u64 fails { Invalid } {
+    let found = loops.len()
+    for i in 0..loops.len() { if feature_key(loops[i]) == key { found = i; break } }
+    if found == loops.len() { fail feature_error("E_FEATURE_MISSING","no '$key' on this instance; run feature ... list to discover current IDs") }
+    let identity = feature_operation(loops[found])
+    let starts: u64 = 0
+    for loop_row in loops { if loop_row.index == 0 && feature_operation(loop_row) == identity { starts += 1 } }
+    if starts != 1 { fail feature_error("E_FEATURE_AMBIGUOUS","'$identity' names multiple operations; give their section uses distinct names and list again") }
+    found
+}
+
+@derive(std.Json)
+priv struct FeatureOwner {
+    instance: str, group: str, definition_id: str, source: SourceSpan,
+    member_source: Option<SourceSpan>, parent: str, repeat_index: Option<u64>, mirror_axis: str
+}
+
+priv fn feature_owner(p: Pick) -> FeatureOwner {
+    FeatureOwner { instance:p.instance.clone(),group:p.group.clone(),definition_id:"part:${p.group[6..p.group.len()]}",
+        source:p.source,member_source:p.member_source,parent:p.parent.clone(),repeat_index:p.repeat_index,mirror_axis:p.mirror_axis.clone() }
+}
+
+@derive(std.Json)
+priv struct FeatureMatch {
+    key: str, identity: str, reason: str, owner: FeatureOwner,
+    frame: Frame, normal: Vec<f64>, normal_kind: str,
+    count: u64 = 0, bounds_mm: Vec<Vec<f64>> = []
+    @std.Json(omit_empty) producer: str = "",
+    @std.Json(omit_empty) operation_name: str = "",
+    @std.Json(omit_empty) operation_repeat_index: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct FeatureReport {
+    schema_version: u64 = 1, style: str, revision: str, mesh: str, scope: str, query: str,
+    units: str = "mm", space: str = "world", status: str = "resolved",
+    matches: Vec<FeatureMatch> = [], candidates: Vec<str> = [], candidate_count: u64 = 0,
+    @std.Json(omit_empty) evidence: Option<FeatureEvidence> = .None
+}
+
+@derive(std.Json)
+priv struct FeatureEvidence {
+    status: str, method: str, uncertainty: str, tests: u64 = 0, test_limit: u64 = 0,
+    @std.Json(omit_empty) pair_contact: Option<ContactPairReport> = .None,
+    @std.Json(omit_empty) lower_mm: Option<f64> = .None,
+    @std.Json(omit_empty) upper_mm: Option<f64> = .None,
+    @std.Json(omit_empty) grid: Vec<str> = [],
+    @std.Json(omit_empty) bounds_uv_mm: Vec<f64> = [],
+    @std.Json(omit_empty) cell_mm: Vec<f64> = [],
+    @std.Json(omit_empty) centre_supported: Option<bool> = .None,
+    @std.Json(omit_empty) supported_corners: Option<u64> = .None,
+    @std.Json(omit_empty) tolerance_mm: Option<f64> = .None,
+    samples: u64 = 0, hits: u64 = 0, unchecked: u64 = 0
+}
+
+priv fn feature_frame(key: str, parent: str, origin: Point, b: Basis, kind: str) -> Frame {
+    Frame { key:key.clone(),parent:parent.clone(),kind:kind.clone(),origin_mm:components(origin),
+        x:components(b.x),y:components(b.y),z:components(b.z) }
+}
+
+priv fn feature_point(fields: Vec<f64>) -> Point { xyz(fields[0],fields[1],fields[2]) }
+
+priv fn feature_instance_frame(doc: Document, i: u64) -> Frame fails { Invalid } {
+    for f in doc.frames { if f.key == doc.parts[i].name { return f.clone() } }
+    fail feature_error("E_FEATURE_MISSING","selected part has no placement frame")
+}
+
+priv fn feature_instance(doc: Document, i: u64) -> FeatureMatch fails { Invalid } {
+    let frame = feature_instance_frame(doc,i)?
+    FeatureMatch { key:doc.picks[i].instance.clone(),identity:"instance",reason:"exact emitted instance; source group and repeat provenance are recorded at placement",
+        owner:feature_owner(doc.picks[i]),frame,normal:[],normal_kind:"none" }
+}
+
+priv fn feature_loop_match(doc: Document, i: u64, f: FeatureLoop) -> FeatureMatch {
+    let bounds = feature_bounds(f.points)
+    let mid = mul(add(bounds.lo,bounds.hi),0.5)
+    let key = feature_key(f)
+    let sheet = f.op == "sheet.trim"
+    // An oblique asymmetric panel's world bounds centre can miss the cap.
+    // A deformed sheet trim has no guaranteed plane, so keep its bounds centre.
+    let origin = if sheet { mid } else { add(mid,mul(f.axes.y,dot(sub(f.points[0],mid),f.axes.y))) }
+    let frame = feature_frame(key,doc.parts[i].name,origin,f.axes,"loop")
+    FeatureMatch { key,identity:"operation_instance",reason:if sheet { "named #57 trim; origin is the emitted deformed boundary's world bounds centre, not a surface point" } else { "named panel operation and its local repeat index; world bounds centre projected onto the cap/rim junction plane" },
+        owner:feature_owner(doc.picks[i]),frame,normal:components(f.axes.y),normal_kind:if sheet { "projection_axis_not_surface_normal" } else { "cap_normal" },
+        count:f.points.len(),bounds_mm:[components(bounds.lo),components(bounds.hi)],
+        producer:f.op.clone(),operation_name:f.name.clone(),operation_repeat_index:.Some(f.index) }
+}
+
+priv fn feature_bounds(points: Vec<Point>) -> ContactBounds {
+    let b = ContactBounds { lo:points[0],hi:points[0],valid:true }
+    for p in points { b = contact_triangle_bounds(b.lo,b.hi,p) }
+    b
+}
+
+priv fn feature_direction(key: str) -> Point fails { Invalid } {
+    let valid: Vec<str> = ["+x","-x","+y","-y","+z","-z"]
+    if valid.contains(key) { return mul(feature_axis(key),if key.starts_with("-") { -1.0 } else { 1.0 }) }
+    if !key.contains(",") { fail feature_error("E_FEATURE_QUERY","expected world direction +x|-x|+y|-y|+z|-z or x,y,z") }
+    let v = feature_point(feature_values(key,3)?)
+    let l = length(v)
+    if l < 1.0e-12 { fail feature_error("E_FEATURE_QUERY","world direction must be a nonzero vector") }
+    mul(v,1.0/l)
+}
+
+priv fn feature_normal(t: ContactTriangle) -> Point { cross(sub(t.b,t.a),sub(t.c,t.a)) }
+
+// The face predicate is directional, not a persistent identity. Select
+// edge-connected triangles on the outermost matching support plane, after
+// welding attribute seams. Vertex-only contact does not join candidates.
+priv struct FeatureFace { tris: Vec<ContactTriangle>, boundary: Vec<FeatureSegment>, origin: Point, axes: Basis, bounds: ContactBounds }
+@derive(Copy)
+priv struct FeatureSegment { a: Point, b: Point }
+@derive(Copy)
+priv struct FeatureEdge { face: u64, count: u64, forward: bool }
+
+priv fn feature_root(mut parents: Vec<u64>, i: u64) -> u64 {
+    let k = i
+    while parents[k] != k {
+        parents[k] = parents[parents[k]]
+        k = parents[k]
+    }
+    k
+}
+
+priv fn feature_vertex(p: Point, mut points: Vec<Point>, mut buckets: Map<QualityCell,Vec<u64>>, mut weld: Vec<u64>) -> u64 {
+    let cell = quality_cell(p)
+    if quality_seam(points,weld,buckets,p,cell) is .Some(i) { return i }
+    let i = points.len()
+    points.push(p)
+    weld.push(i)
+    let ids = buckets.get_cloned(cell) ?? Vec.new<u64>()
+    ids.push(i)
+    buckets.insert(cell,move ids)
+    i
+}
+
+priv fn feature_face_direction(key: str) -> Point fails { Invalid } {
+    if !key.starts_with("face:") { fail feature_error("E_FEATURE_QUERY","expected face:+x|face:-x|face:+y|face:-y|face:+z|face:-z") }
+    feature_direction(key[5..key.len()])?
+}
+
+priv fn feature_flat(p: Point, origin: Point, b: Basis) -> Point {
+    let d = sub(p,origin)
+    xyz(dot(d,b.x),dot(d,b.z),0.0)
+}
+
+priv fn feature_contains(t: ContactTriangle, p: Point, n: Point) -> bool {
+    let vertices = [t.a,t.b,t.c]
+    for i in 0..3 {
+        let edge = sub(vertices[(i+1)%3],vertices[i])
+        if dot(cross(edge,sub(p,vertices[i])),n) < -QUALITY_WELD_TOLERANCE*length(edge) { return false }
+    }
+    true
+}
+
+priv fn feature_supported(f: FeatureFace, u: f64, v: f64, mut tests: u64) -> bool {
+    let p = add(f.origin,add(mul(f.axes.x,u),mul(f.axes.z,v)))
+    for t in f.tris {
+        tests += 1
+        if feature_contains(t,p,f.axes.y) { return true }
+    }
+    false
+}
+
+// Slab clip a segment against the whole rectangle (not only a point grid).
+priv fn feature_rect(a: Point, b: Point, u: f64, v: f64, w: f64, h: f64) -> bool {
+    if w <= 0.0 || h <= 0.0 { return false }
+    let first = 0.0
+    let last = 1.0
+    let delta = sub(b,a)
+    for axis in 0..2 {
+        let (p,d,c,r) = if axis == 0 { (a.x,delta.x,u,w) } else { (a.y,delta.y,v,h) }
+        if std.f64.abs(d) < 1.0e-20 {
+            if std.f64.abs(p-c) > r { return false }
+            continue
+        }
+        let x = (c-r-p)/d
+        let y = (c+r-p)/d
+        first = std.num.max(first,std.num.min(x,y))
+        last = std.num.min(last,std.num.max(x,y))
+        if first > last { return false }
+    }
+    true
+}
+
+priv fn feature_seat(f: FeatureFace, fields: Vec<f64>) -> FeatureEvidence {
+    let u = fields[0]*0.001
+    let v = fields[1]*0.001
+    let w = fields[2]*0.0005
+    let h = fields[3]*0.0005
+    let eps = FEATURE_PLANE_MM*0.001
+    let tests: u64 = 0
+    let centre = feature_supported(f,u,v,mut tests)
+    let corners: u64 = 0
+    for dx in [-w,w] { for dz in [-h,h] { if feature_supported(f,u+dx,v+dz,mut tests) { corners += 1 } } }
+    let intrudes = false
+    let near = false
+    for edge in f.boundary {
+        let a = feature_flat(edge.a,f.origin,f.axes)
+        let b = feature_flat(edge.b,f.origin,f.axes)
+        tests += 2
+        if feature_rect(a,b,u,v,w-eps,h-eps) { intrudes = true }
+        if feature_rect(a,b,u,v,w+eps,h+eps) { near = true }
+    }
+    let status = if !centre || intrudes { "overhang" } else if near { "unchecked_boundary_tolerance" } else if corners < 4 { "overhang" } else { "supported" }
+    FeatureEvidence { status,method:"centre/corners plus continuous clipping of every welded face boundary against the rectangular footprint",
+        uncertainty:"planar patches only; boundaries within 0.001 mm of the footprint are unchecked; this is support, not an obstruction or load verdict",
+        centre_supported:.Some(centre),supported_corners:.Some(corners),samples:5,hits:corners+(if centre { 1 } else { 0 }),
+        tests,test_limit:11*FEATURE_FACE_TRIANGLES,tolerance_mm:.Some(FEATURE_PLANE_MM),
+        bounds_uv_mm:[fields[0]-fields[2]/2.0,fields[1]-fields[3]/2.0,fields[0]+fields[2]/2.0,fields[1]+fields[3]/2.0] }
+}
+
+priv fn feature_plot_bounds(points: Vec<Point>, origin: Point, b: Basis, factor: f64) -> ContactBounds {
+    let lo = feature_flat(points[0],origin,b)
+    let bounds = ContactBounds { lo,hi:lo,valid:true }
+    for p in points { bounds = contact_triangle_bounds(bounds.lo,bounds.hi,feature_flat(p,origin,b)) }
+    ContactBounds { lo:mul(bounds.lo,factor),hi:mul(bounds.hi,factor),valid:true }
+}
+
+priv fn feature_ray(mesh: Mesh, origin: Point, dir: Point, mut tests: u64) -> str {
+    for i in 0..(mesh.indices.len()/3) {
+        if tests >= FEATURE_WORK { return "?" }
+        tests += 1
+        let t = contact_triangle(mesh,i)
+        if contact_ray(t.a,t.b,t.c,origin,dir).hit { return "#" }
+    }
+    "."
+}
+
+priv fn feature_span(mesh: Mesh, origin: Point, dir: Point, back: f64) -> f64 {
+    let min = back
+    for p in mesh.points { min = std.num.min(min,dot(sub(p,origin),dir)) }
+    min
+}
+
+priv fn feature_opening_interior(ring: Vec<Point>, p: Point, tolerance: f64) -> bool {
+    if !section_inside(ring,p) { return false }
+    for i in 0..ring.len() {
+        if feature_segment_distance(p,ring[i],ring[(i+1)%ring.len()]) <= tolerance { return false }
+    }
+    true
+}
+
+priv fn feature_raster(parts: Vec<Part>, i: u64, origin: Point, b: Basis, bounds: ContactBounds, ring: Vec<Point>, domain: str, tolerance: f64) -> FeatureEvidence {
+    let opening = !ring.is_empty()
+    let n: u64 = if opening { 9 } else { 16 }
+    let du = (bounds.hi.x-bounds.lo.x)/n.to_f64()
+    let dv = (bounds.hi.y-bounds.lo.y)/n.to_f64()
+    let result = FeatureEvidence {
+        status:"unchecked",test_limit:FEATURE_WORK,tolerance_mm:if opening { .Some(tolerance) } else { .None },
+        method:if opening { "9x9 axial rays at cell centres inside $domain and farther than tolerance_mm from its projected edges, tested against the entire model" } else { "16x16 orthographic cell-centre rays against the selected instance" },
+        uncertainty:if opening { "samples, not proof of clearance; thin or between-cell obstructions may be missed. #=hit .=miss ?=unchecked ray space=outside or edge-near (not sampled). No eligible centres yields unchecked; tests counts ray-triangle tests only. Rows increase along frame z, columns along frame x" }
+            else { "samples, not a proof of clearance or outline; thin, between-cell, tangent and sub-tolerance features may be missed. #=hit .=miss ?=unchecked space=outside sample domain; rows increase along frame z, columns along frame x" },
+        bounds_uv_mm:[1000.0*bounds.lo.x,1000.0*bounds.lo.y,1000.0*bounds.hi.x,1000.0*bounds.hi.y],cell_mm:[1000.0*du,1000.0*dv] }
+    if du <= CONTACT_EPS || dv <= CONTACT_EPS { return result }
+    let back = 0.0
+    if opening {
+        for p in parts { back = feature_span(p.mesh,origin,b.y,back) }
+    } else { back = feature_span(parts[i].mesh,origin,b.y,back) }
+    let base = add(origin,mul(b.y,back-2.0*CONTACT_EPS))
+    for row in 0..n {
+        let line = ""
+        for col in 0..n {
+            let u = bounds.lo.x+(col.to_f64()+0.5)*du
+            let v = bounds.lo.y+(row.to_f64()+0.5)*dv
+            if opening && !feature_opening_interior(ring,xyz(1000.0*u,1000.0*v,0.0),tolerance) { line.push(" "); continue }
+            let p = add(base,add(mul(b.x,u),mul(b.z,v)))
+            let mark = "."
+            if opening {
+                for part in parts {
+                    mark = feature_ray(part.mesh,p,b.y,mut result.tests)
+                    if mark != "." { break }
+                }
+            } else { mark = feature_ray(parts[i].mesh,p,b.y,mut result.tests) }
+            line.push(mark)
+            result.samples += 1
+            if mark == "#" { result.hits += 1 }
+            if mark == "?" { result.unchecked += 1 }
+        }
+        result.grid.push(move line)
+    }
+    result.status = if opening && result.hits > 0 { "obstruction_observed" }
+        else if result.unchecked > 0 || result.samples == 0 { "unchecked" }
+        else if opening { "clear_at_samples" } else { "sampled" }
+    result
+}
+
+priv fn feature_ring_scale(points: Vec<Point>) -> f64 {
+    let scale = 0.0
+    for p in points {
+        scale = std.num.max(scale,std.num.max(std.f64.abs(p.x),std.num.max(std.f64.abs(p.y),std.f64.abs(p.z))))
+    }
+    scale
+}
+
+priv fn feature_opening(parts: Vec<Part>, i: u64, f: FeatureLoop, origin: Point) -> FeatureEvidence fails { Invalid } {
+    if f.op != "sheet.trim" && f.op != "panel.through" && f.op != "panel.pocket" {
+        fail feature_error("E_FEATURE_QUERY","opening evidence needs a through, pocket or sheet.trim loop")
+    }
+    let through = f.op == "panel.through"
+    let points = if through { f.throat } else { f.points }
+    let domain = if through { "the nominal through throat, excluding any widened rim mouth" }
+        else if f.op == "panel.pocket" { "the pocket mouth (the solid floor counts as a hit)" }
+        else { "the projected sheet trim rim" }
+    // Independently rounded float32 world positions can put the front and
+    // back edges on opposite sides of a nominal axial ray. Use both rings'
+    // world scale; four binary32 epsilons cover drift after projection of
+    // all three coordinates. SECTION_EPS is the mm floor for the 2D test.
+    let scale = std.num.max(feature_ring_scale(f.points),feature_ring_scale(f.throat))
+    let tolerance = std.num.max(SECTION_EPS,4.0*1.1920928955078125e-7*scale)
+    let ring: Vec<Point> = []
+    for p in points { ring.push(feature_flat(p,origin,f.axes)) }
+    feature_raster(parts,i,mul(origin,0.001),f.axes,feature_plot_bounds(points,origin,f.axes,0.001),ring,domain,tolerance)
+}
+
+priv fn feature_silhouette(doc: Document, i: u64, key: str) -> (FeatureMatch,FeatureEvidence) fails { Invalid } {
+    let n = feature_direction(key)?
+    let b = feature_basis(if std.f64.abs(n.x) > 0.9 { FRONT } else { RIGHT },n)
+    let mesh = doc.parts[i].mesh
+    if mesh.points.is_empty() { fail feature_error("E_FEATURE_MISSING","selected part has no mesh positions") }
+    let world = contact_bounds(mesh)
+    let origin = mul(add(world.lo,world.hi),0.5)
+    let frame = feature_frame(key,doc.parts[i].name,mul(origin,1000.0),b,"silhouette")
+    let row = FeatureMatch { key:key.clone(),identity:"geometric_predicate",reason:"orthographic projection of the exact selected instance along the requested world direction",
+        owner:feature_owner(doc.picks[i]),frame,normal:components(n),normal_kind:"projection_axis_not_surface_normal" }
+    (row,feature_raster(doc.parts,i,origin,b,feature_plot_bounds(mesh.points,origin,b,1.0),[],"",0.0))
+}
+
+priv fn feature_facing(area: Point, size: f64, dir: Point) -> bool {
+    size > QUALITY_MIN_FACE_LENGTH && dot(area,dir) >= 0.999999*size
+}
+
+priv fn feature_face_missing(key: str) -> Invalid {
+    feature_error("E_FEATURE_MISSING","no whole planar outermost patch for '$key' within 0.001 mm; try a direction matching a flat surface or select a named loop")
+}
+
+priv fn feature_plane_seed(mesh: Mesh, dir: Point, key: str) -> (Point,Point) fails { Invalid } {
+    let best = 0.0
+    let normal = dir
+    let anchor = xyz(0.0,0.0,0.0)
+    for j in 0..(mesh.indices.len()/3) {
+        let t = contact_triangle(mesh,j)
+        let area = feature_normal(t)
+        let size = length(area)
+        if !feature_facing(area,size,dir) { continue }
+        // Prefer the greatest minimum altitude: long, thin triangles give
+        // less reliable normals from float32 export positions.
+        let altitude = size/std.num.max(length(sub(t.a,t.b)),std.num.max(length(sub(t.b,t.c)),length(sub(t.c,t.a))))
+        if altitude > best {
+            best = altitude
+            normal = mul(area,1.0/size)
+            anchor = t.a
+        }
+    }
+    if best == 0.0 { fail feature_face_missing(key) }
+    (normal,anchor)
+}
+
+priv fn feature_plane_span(t: ContactTriangle, n: Point, anchor: Point) -> (f64,f64) {
+    let a = dot(sub(t.a,anchor),n)
+    let b = dot(sub(t.b,anchor),n)
+    let c = dot(sub(t.c,anchor),n)
+    (std.num.min(a,std.num.min(b,c)),std.num.max(a,std.num.max(b,c)))
+}
+
+priv fn feature_plane_members(mesh: Mesh, dir: Point, n: Point, anchor: Point, key: str) -> Vec<u64> fails { Invalid } {
+    let total = mesh.indices.len()/3
+    let outer = -std.f64.MAX
+    for j in 0..total {
+        let t = contact_triangle(mesh,j)
+        let a = feature_normal(t)
+        if feature_facing(a,length(a),dir) {
+            let (_,hi) = feature_plane_span(t,n,anchor)
+            outer = std.num.max(outer,hi)
+        }
+    }
+    let eps = FEATURE_PLANE_MM*0.001
+    let members: Vec<u64> = []
+    let bottom = outer
+    let top = outer
+    let partial = false
+    for j in 0..total {
+        let t = contact_triangle(mesh,j)
+        let (lo,hi) = feature_plane_span(t,n,anchor)
+        if hi < outer-eps-QUALITY_WELD_TOLERANCE || lo > outer+eps+QUALITY_WELD_TOLERANCE { continue }
+        let a = feature_normal(t)
+        let l = length(a)
+        if lo < outer-eps || hi > outer+eps {
+            // A facing triangle crossing the tolerance band is evidence of
+            // an incomplete plane; a non-facing side wall is not.
+            if feature_facing(a,l,dir) || feature_facing(a,l,n) { partial = true }
+            continue
+        }
+        // All three vertices fit the measured plane. The cross product of a
+        // thin triangle can be noisy after float32 rounding; use only its winding.
+        if l <= QUALITY_MIN_FACE_LENGTH || dot(a,n) <= 0.0 { continue }
+        bottom = std.num.min(bottom,lo)
+        top = std.num.max(top,hi)
+        members.push(j)
+    }
+    if members.is_empty() { fail feature_face_missing(key) }
+    if partial || top-bottom > eps {
+        fail feature_error("E_FEATURE_AMBIGUOUS","'$key' does not define one complete outermost support plane within 0.001 mm; use a different direction or select a named loop")
+    }
+    members
+}
+
+priv fn feature_projection_min(lo: f64, hi: f64, weight: f64) -> f64 {
+    std.num.min(lo*weight,hi*weight)
+}
+
+priv fn feature_check_competitors(mesh: Mesh, members: Vec<u64>, dir: Point, points: Vec<Point>, origin: Point, b: Basis, key: str) fails { Invalid } {
+    // The fitted plane puts omitted facing triangles behind it. Require the
+    // reverse comparison as well: extrapolating one near-parallel land across
+    // a gap can hide a rival that is farther out along the requested direction.
+    // A box in the measured basis bounds the comparison in one extra scan,
+    // rather than comparing every rival triangle to every selected vertex.
+    let bounds = ContactBounds { lo:xyz(0.0,0.0,0.0),hi:xyz(0.0,0.0,0.0),valid:true }
+    for p in points {
+        let d = sub(p,origin)
+        bounds = contact_triangle_bounds(bounds.lo,bounds.hi,xyz(dot(d,b.x),dot(d,b.y),dot(d,b.z)))
+    }
+    let next: u64 = 0
+    for j in 0..(mesh.indices.len()/3) {
+        if next < members.len() && members[next] == j { next += 1; continue }
+        let t = contact_triangle(mesh,j)
+        let area = feature_normal(t)
+        let size = length(area)
+        if !feature_facing(area,size,dir) { continue }
+        let n = mul(area,1.0/size)
+        let lower = dot(sub(origin,t.a),n) + feature_projection_min(bounds.lo.x,bounds.hi.x,dot(b.x,n))
+            + feature_projection_min(bounds.lo.y,bounds.hi.y,dot(b.y,n))
+            + feature_projection_min(bounds.lo.z,bounds.hi.z,dot(b.z,n))
+        if lower <= FEATURE_PLANE_MM*0.001 {
+            fail feature_error("E_FEATURE_AMBIGUOUS","'$key' has competing facing planes without a clear outermost order; use a different direction, exact part, or named operation")
+        }
+    }
+}
+
+priv fn feature_face(doc: Document, i: u64, key: str) -> FeatureFace fails { Invalid } {
+    let dir = feature_face_direction(key)?
+    let mesh = doc.parts[i].mesh
+    if mesh.indices.len()/3 > FEATURE_FACE_TRIANGLES { fail feature_error("E_FEATURE_LIMIT","face predicate is limited to $FEATURE_FACE_TRIANGLES triangles per part; try --mesh compact or a smaller scope") }
+    // The requested direction filters orientation; measured normals determine
+    // depth and planarity, so a rounded direction cannot clip a flat patch.
+    let (seed,anchor) = feature_plane_seed(mesh,dir,key)?
+    let members = feature_plane_members(mesh,dir,seed,anchor,key)?
+    let tris: Vec<ContactTriangle> = []
+    let points: Vec<Point> = []
+    let weld: Vec<u64> = []
+    let buckets: Map<QualityCell,Vec<u64>> = Map.new()
+    let parents: Vec<u64> = []
+    let edges: Map<QualityEdge,FeatureEdge> = Map.new()
+    for j in members {
+        let t = contact_triangle(mesh,j)
+        let a = feature_vertex(t.a,mut points,mut buckets,mut weld)
+        let b = feature_vertex(t.b,mut points,mut buckets,mut weld)
+        let c = feature_vertex(t.c,mut points,mut buckets,mut weld)
+        if a == b || b == c || c == a { fail feature_error("E_FEATURE_AMBIGUOUS","a candidate triangle collapsed at seam weld tolerance; inspect source or try another axis") }
+        let k = tris.len()
+        parents.push(k)
+        tris.push(t)
+        for (u,v) in [(a,b),(b,c),(c,a)] {
+            let e = quality_edge(u,v)
+            let forward = u < v
+            if edges.get_cloned(e) is .Some(prior) {
+                if prior.count != 1 || prior.forward == forward { fail feature_error("E_FEATURE_AMBIGUOUS","overlapping or inconsistently wound faces share an edge; repair the patch or narrow the scope") }
+                let other = feature_root(mut parents,prior.face)
+                let here = feature_root(mut parents,k)
+                parents[here] = other
+                edges.insert(e,FeatureEdge { face:prior.face,count:2,forward })
+            } else { edges.insert(e,FeatureEdge { face:k,count:1,forward }) }
+        }
+    }
+    let roots: u64 = 0
+    for j in 0..parents.len() { if parents[j] == j { roots += 1 } }
+    if roots != 1 { fail feature_error("E_FEATURE_AMBIGUOUS","'$key' split into $roots outermost edge-connected patches; choose a different axis, exact part, or named operation") }
+    let boundary: Vec<FeatureSegment> = []
+    for e in edges.keys_view() {
+        if edges.get_view(e) is .Some(info) && info.count == 1 { boundary.push(FeatureSegment { a:points[e.a],b:points[e.b] }) }
+    }
+    if boundary.is_empty() { fail feature_error("E_FEATURE_AMBIGUOUS","the planar candidate has no exterior boundary; inspect duplicate or coincident triangles") }
+    let bounds = feature_bounds(points)
+    let mid = mul(add(bounds.lo,bounds.hi),0.5)
+    let area = xyz(0.0,0.0,0.0)
+    for t in tris { area = add(area,feature_normal(t)) }
+    if !feature_facing(area,length(area),dir) { fail feature_face_missing(key) }
+    let normal = unit(area)
+    // Refuse to publish a fragment if the fitted normal changes the outermost
+    // membership. In particular, do not fall back to a lower support plane.
+    let fitted = feature_plane_members(mesh,dir,normal,anchor,key)?
+    if members != fitted {
+        fail feature_error("E_FEATURE_AMBIGUOUS","'$key' has unstable outermost membership after measuring the plane; use a different direction or select a named loop")
+    }
+    let origin = add(mid,mul(normal,dot(sub(tris[0].a,mid),normal)))
+    for p in points {
+        if std.f64.abs(dot(sub(p,origin),normal))*1000.0 > FEATURE_PLANE_MM {
+            fail feature_error("E_FEATURE_AMBIGUOUS","candidate does not lie on one support plane within 0.001 mm; use a different direction or select a named loop")
+        }
+    }
+    let f = feature_instance_frame(doc,i)?
+    let x = feature_point(f.x)
+    let y = feature_point(f.y)
+    let hint = if std.f64.abs(dot(x,normal)) < 0.95 { x } else { y }
+    let axes = feature_basis(hint,normal)
+    feature_check_competitors(mesh,members,dir,points,origin,axes,key)?
+    FeatureFace { tris:move tris,boundary:move boundary,origin,axes,bounds }
+}
+
+priv fn feature_face_match(doc: Document, i: u64, key: str, f: FeatureFace) -> FeatureMatch {
+    let origin = mul(f.origin,1000.0)
+    FeatureMatch { key:key.clone(),identity:"geometric_predicate",reason:"sole edge-connected outermost measured planar patch facing the requested world direction (normal dot ≥ 0.999999, plane tolerance 0.001 mm); the bounds centre need not be supported",
+        owner:feature_owner(doc.picks[i]),frame:feature_frame(key,doc.parts[i].name,origin,f.axes,"face"),normal:components(f.axes.y),normal_kind:"area_weighted_geometric_face_normal",
+        count:f.tris.len(),bounds_mm:[components(mul(f.bounds.lo,1000.0)),components(mul(f.bounds.hi,1000.0))] }
+}

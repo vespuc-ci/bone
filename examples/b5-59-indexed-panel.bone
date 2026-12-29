@@ -1,0 +1,11 @@
+model IndexPlate
+param width = 120mm
+param copy_count = 2
+paint plate_matte = 0.26,0.42,0.49,0.63,0.35
+paint insert_brass = 0.61,0.42,0.18,0.52,0.68
+section blank = rounded width,70mm,6mm
+section keyway = rounded 20mm,10mm,3mm
+section pilot = circle 3mm
+part plate plate_matte = panel blank,8mm ; through keyway,-22mm,0mm ; through pilot,18mm,-17mm,2,20mm,0mm ; edge top bevel 1mm | linear copy_count,170mm,0mm,0mm | rotate 90deg,0deg,0deg | offset 85mm,0mm,0mm | mirror x
+# A round part gives full and compact exports different triangle budgets.
+part knob insert_brass = cylinder 5mm,6mm,0mm | offset 85mm,75mm,0mm

@@ -11,6 +11,7 @@ priv struct Mount { key: str, at: Point, rotation: Point }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
 priv struct Document {
+    collect_features: bool = false, feature_loops: Map<str,Vec<FeatureLoop>> = Map.new(),
     patches: Map<str,Patch> = Map.new(),
     frames: Vec<Frame> = [], owners: Map<str,str> = Map.new(),
     library: str = "", import_line: u64 = 0, imported: Set<str> = Set.new(),
@@ -179,6 +180,7 @@ priv fn command(text: str) -> (str,str) {
 }
 
 priv struct Shape {
+    feature_loops: Vec<FeatureLoop> = [],
     net: Option<Net> = .None, world_path: bool = false,
     mesh: Mesh, virtual: bool = false, start: Point, end: Point, grain_uv: bool = false,
     regions: Vec<str> = [], owners: Vec<u64> = [], open_sheet: bool = false
@@ -223,7 +225,7 @@ priv fn profile_radii(text: str, vars: Vec<Binding>, line: u64) -> Profile fails
 
 priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
     let (kind,args) = command(text)
-    if kind == "panel" { return panel_shape(read_panel(args,doc,vars,line)?,mat,line)? }
+    if kind == "panel" { return feature_panel_shape(args,doc,vars,mat,line)? }
     if kind == "tape" { return tape(args,doc,vars,mat,line)? }
     if kind == "binding" { return edge_binding(args,doc,vars,mat,line)? }
     let fields = if kind == "sweep" || kind == "loft" { section_args(args,line)? } else { args.split(",") }
@@ -503,6 +505,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         doc.patches.insert(name.clone(),move patch)
     } else if !pins.is_empty() { fail problem(line,"pin requires a skin or pleat surface") }
     if s.virtual { return }
+    if doc.collect_features { record_feature_loops(mut doc,name,std.mem.take(mut s.feature_loops),b,shift) }
     if doc.parts.len() >= 512 { fail problem(line,"part limit exceeded") }
     for p in mut s.mesh.points { p = add(transform(b,p),shift) }
     for n in mut s.mesh.normals { n = transform(b,n) }
@@ -943,8 +946,12 @@ priv fn document(libraries: Libraries, source: str, style: str, inspect: bool) -
 }
 
 priv fn mesh_document(libraries: Libraries, source: str, style: str, inspect: bool, compact: bool) -> Document fails { Invalid } {
+    mesh_document_features(libraries,source,style,inspect,compact,false)?
+}
+
+priv fn mesh_document_features(libraries: Libraries, source: str, style: str, inspect: bool, compact: bool, collect_features: bool) -> Document fails { Invalid } {
     if style != "A" && style != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
-    let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"",inspect,compact }
+    let doc = Document { vars:[],paints:[],parts:[],profiles:Map.new(),recipes:Map.new(),contours:Map.new(),curves:Map.new(),faces:Map.new(),names:Set.new(),styled:Set.new(),simple:style == "A",current_param:"",inspect,compact,collect_features }
     let line: u64 = 0
     let started = false
     let at: u64 = 0
