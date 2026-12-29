@@ -96,6 +96,23 @@ part post enamel = box 10mm,50mm,10mm,0mm | at foot.end | offset 0mm,gap,0mm
 
 Pair checks use triangle projections (0.01 mm tolerance per axis) and ray parity for containment in apparently closed meshes. A crossing or coincident same-facing area counts as overlap, not a penetration depth. Open surfaces, shared boundaries or exhausted budgets can leave `unchecked` results. The requested pair runs first. Up to 64 pairs are listed, with 65,536 tests per pair and 1,000,000 overall. `unchecked_pairs` includes omitted candidates. Inspect unresolved joints in section; they are not passes.
 
+## Cut an angled port through a rounded case
+
+```sh
+./out/csbone rules boolean cut union intersect
+./out/csbone quality examples/b5-60-through.bone C
+./out/csbone select examples/b5-60-through.bone C
+./out/csbone export examples/b5-60-through.bone C out/angled-port.glb
+```
+
+`volume` declares a hidden `box`, `cylinder`, `cone` or `sphere`. Rotate it in XYZ order about the document origin, then offset it. `volume result = cut left,right` subtracts one earlier volume from another. `union` adds their occupied volumes; `intersect` keeps their overlap. A result can be used again on either side. `part body casework = boolean port` emits one closed mesh; the required part paint does not replace the source paints. A cut wall or pocket floor inherits the cutter's paint. Solid parts use plain paints without external material bindings.
+
+In [the through port](examples/b5-60-through.bone), edit `param:drill_x` from `-15mm` to `-7mm` to move the bore without moving the housing. In [the blind pocket](examples/b5-60-pocket.bone), `param:floor_y` controls the cutter cap inside the stock. See [union](examples/b5-60-reuse-union.bone) and [intersection](examples/b5-60-reuse-intersect.bone) for a bored block reused against a cylinder.
+
+`body.start` and `body.end` keep the left operand's frame. `select` lists `body.source_0_start`, `body.source_0_end`, and so on, in left-to-right leaf order, even when a leaf has no surviving faces. These are construction frames, not snapped surface points. The GLB mesh node records that order in `extras.boneSolidRegions`; each primitive has a `boneOwner` index and `boneSource` name. `quality` checks the combined boundary, not the individual material slices.
+
+This is a bounded operation on tessellated solids, not on open sheets or arbitrary imported meshes. It uses full sampling for operands even in `--mesh compact`. The modelling tolerance is `0.000001mm`; float32 GLB precision can reject larger features. Empty intersections and fully removed cuts fail; disjoint unions can produce separate closed shells. Coincident exterior faces keep the left source; a face contact can join, but a solid union that touches only along an edge or point fails. Use `machine` for axis-aligned block stock and `panel` for section-based pockets and through cuts.
+
 ## Attach trim and a stud to a shaped panel
 
 Save this as `out/flap.bone`. Change the dent depth from `4mm` to `8mm` and compare the stud's socket in `select` before and after.

@@ -22,6 +22,7 @@ priv fn rule_groups() -> Vec<RuleGroup> {
         RuleGroup { name:"Profiles and paths", topics:["profile","section","function","rounded","path","extrude","loft","revolve","sweep"] },
         RuleGroup { name:"Panels and edges", topics:["panel","through","pocket","join","edge","bevel","chamfer","fillet"] },
         RuleGroup { name:"Block operations", topics:["machine","union","cut","intersect"] },
+        RuleGroup { name:"Solid composition", topics:["volume","boolean","union","cut","intersect"] },
         RuleGroup { name:"Surfaces", topics:["contour","meridian","project","radial","loop","row","skin","pleat","surface","trim","binding","pin","tape"] },
         RuleGroup { name:"Local deformation", topics:["local","pair","vary","inflate","dent","stretch","pinch","flatten","twist","bend","fold","gather"] },
         RuleGroup { name:"Components", topics:["component","member","socket","import","override"] },
@@ -97,9 +98,11 @@ priv fn dsl_rule(topic: str) -> (Vec<str>,str) fails { Invalid } {
         "form" => (["part"], "form width, arcLength, depth, corner, endScale, bend, twist. Positive lengths; corner below half width and depth, or half both for a circle. Scalar scale 0.1..5, bend +/-180deg toward +X, twist +/-360deg."),
         "machine" => (["part"], "machine stock region w,h,d. Append ; op region x,y,z,w,h,d for each local block. Apply union, cut or intersect in written order. Positive sizes; xyz is bottom center (stock at origin). Up to 24 blocks; unique region names, each retaining a face. Endpoints refer to stock."),
 
-        "union" => (["machine"], "; union region x,y,z,w,h,d adds a solid block."),
-        "cut" => (["machine"], "; cut region x,y,z,w,h,d subtracts a block. Append linear count,dx,dy,dz for local cuts region_0,...; 24 blocks total including stock."),
-        "intersect" => (["machine"], "; intersect region x,y,z,w,h,d keeps the overlap."),
+        "volume" => (["part","param"], "volume name paint = box|cylinder|cone|sphere dimensions [| rotate rx,ry,rz] [| offset x,y,z]. Hidden closed convex operand; same primitive dimensions as parts. Full tessellation even with --mesh compact. Rotate XYZ about document origin, then offset. Or volume result = cut|union|intersect left,right with the same optional placements. Use two earlier volumes; results can be operands on either side. Max 64 declarations and 131072 retained triangles per model. Positions within +/-10000 mm. Use plain paints without material links."),
+        "boolean" => (["volume"], "part body fallback = boolean result emits one closed mesh with a primitive per surviving source. Fallback paint is required but never overrides donor paints. The left operand supplies start/end and the root axes. Find donor sockets body.source_0_start, body.source_0_end, etc. in select; slots enumerate left then right leaves, including removed ones. For a bore extend the cutter past both faces; for a pocket put one cutter cap inside the host and the other outside. Coincident exposed surfaces keep the left donor. Face contact can join, edge/point-only unions are rejected, disjoint union keeps separate shells, and empty results fail. Features at the 0.000001 mm modelling tolerance or too fine for float32 glTF may be rejected."),
+        "union" => (["machine","volume"], "; union region x,y,z,w,h,d adds a solid block. Or volume result = union left,right joins already declared volumes."),
+        "cut" => (["machine","volume"], "; cut region x,y,z,w,h,d subtracts a block. Append linear count,dx,dy,dz for local cuts region_0,...; 24 blocks total including stock. Or volume result = cut left,right subtracts a placed volume and gives the new walls the right operand's paint."),
+        "intersect" => (["machine","volume"], "; intersect region x,y,z,w,h,d keeps the overlap. Or volume result = intersect left,right keeps the common volume."),
         "local" => (["part","anchor"], "Append up to 48 semicolon terms to skin or pleat before placements. See inflate, dent, stretch, pinch, flatten, twist, bend, fold, gather; optional prefixes pair then vary. Center, axis and end are local anchors. Nonzero axis, end distinct from center, positive radius, scalar falloff 1..12. Influence uses undeformed points; motion accumulates in order."),
         "pair" => (["local"], "; pair x OP ... applies the stroke then its reflection across local x=0 (or y or z). One term, shared variation and gather phase. Overlap applies both sequentially, so the result need not be symmetric."),
         "vary" => (["local"], "; vary seed,amount OP ... scales strength or angle once per term by a repeatable factor between 1-amount and 1. Integer seed 0..1000000, amount 0..1. Independent of gather's own seed. Example: ; pair x vary 7,0.2 dent spot,axis,30mm,4mm,2."),
@@ -143,6 +146,8 @@ priv fn rules_json(topics: Vec<str>) -> str fails { Invalid } {
     let report = RulesReport { rules:move rules }
     if topics.contains("starter") {
         report.example = "model Peg\ncontrol height = 40mm\npaint brass = 0.8,0.5,0.2,1,0.3\npart stem brass = cylinder 5mm,height\npart cap brass = cylinder 10mm,4mm | follow stem.end\n"
+    } else if topics.contains("boolean") {
+        report.example = "model Port\npaint body = 0.28,0.30,0.33\npaint wall = 0.68,0.22,0.10\nvolume stock body = box 96mm,38mm,62mm,5mm\nvolume drill wall = cylinder 7mm,65mm,0mm | offset -15mm,-10mm,0mm | rotate 0deg,0deg,-18deg\nvolume port = cut stock,drill\npart casework body = boolean port\n"
     }
     std.json.encode(report)
 }

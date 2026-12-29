@@ -10,7 +10,9 @@ priv struct Member { name: str, mat: u64, body: str, span: SourceSpan, at: str =
 priv struct Mount { key: str, at: Point, rotation: Point }
 @derive(Copy)
 priv struct Profile { rx: f64, rz: f64, line: u64 }
+priv struct Volume { solid: BooleanSolid, line: u64 }
 priv struct Document {
+    volumes: Map<str,Volume> = Map.new(), volume_triangles: u64 = 0,
     collect_features: bool = false, feature_loops: Map<str,Vec<FeatureLoop>> = Map.new(),
     patches: Map<str,Patch> = Map.new(),
     frames: Vec<Frame> = [], owners: Map<str,str> = Map.new(),
@@ -181,6 +183,7 @@ priv fn command(text: str) -> (str,str) {
 }
 
 priv struct Shape {
+    solid_use: Option<BooleanUse> = .None,
     feature_loops: Vec<FeatureLoop> = [],
     net: Option<Net> = .None, world_path: bool = false,
     mesh: Mesh, virtual: bool = false, start: Point, end: Point, grain_uv: bool = false,
@@ -226,6 +229,7 @@ priv fn profile_radii(text: str, vars: Vec<Binding>, line: u64) -> Profile fails
 
 priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
     let (kind,args) = command(text)
+    if kind == "boolean" { return boolean_shape(doc,args,mat,line)? }
     if kind == "panel" { return feature_panel_shape(args,doc,vars,mat,line)? }
     if kind == "tape" { return tape(args,doc,vars,mat,line)? }
     if kind == "binding" { return edge_binding(args,doc,vars,mat,line)? }
@@ -287,6 +291,10 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
         }
         return Shape { mesh:sections(rings,mat,doc.compact)?, start:mul(UP,rings[0].y), end:mul(UP,rings[rings.len()-1].y) }
     }
+    primitive_shape(kind,fields,vars,mat,line,doc.simple,doc.compact)?
+}
+
+priv fn primitive_shape(kind: str, fields: Vec<str>, vars: Vec<Binding>, mat: u64, line: u64, stylized: bool, compact: bool) -> Shape fails { Invalid } {
     let n: u64 = match kind {
         "sphere" => 1, "cylinder" => 2, "cone" | "box" => 3,
         _ => fail problem(line,"unknown shape '$kind'"),
@@ -297,14 +305,82 @@ priv fn geometry(text: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u
     for f in fields { dims.push(quantity(f,vars,1,line)?) }
     if rounded && dims.len() == n {
         let span = if kind == "box" { std.num.min(dims[0],dims[2]) } else { dims[0]*2.0 }
-        dims.push(std.num.min(span,dims[1])*(if doc.simple { 0.14 } else { 0.035 }))
+        dims.push(std.num.min(span,dims[1])*(if stylized { 0.14 } else { 0.035 }))
     }
     let height = if kind == "sphere" { dims[0]*2.0 } else if kind == "cone" { dims[2] } else { dims[1] }
-    Shape { mesh:solid(kind,dims,mat,doc.compact)?,start:origin,end:mul(UP,height) }
+    Shape { mesh:solid(kind,dims,mat,compact)?,start:xyz(0.0,0.0,0.0),end:mul(UP,height) }
+}
+
+priv struct BooleanUse { basis: Basis, frames: Vec<BooleanFrame>, part: BooleanPart }
+
+priv fn define_volume(mut doc: Document, h: Vec<str>, body: str, line: u64) fails { Invalid } {
+    if doc.volumes.len() >= 64 { fail problem(line,"volume declaration limit exceeded (64)") }
+    let clauses = body.split("|")
+    let (kind,args) = command(clauses[0])
+    let s = if kind == "cut" || kind == "union" || kind == "intersect" {
+        if h.len() != 2 { fail problem(line,"volume result = cut|union|intersect left,right (no result paint)") }
+        let fields = args.split(",")
+        if fields.len() != 2 { fail problem(line,"solid operation expects two earlier volumes") }
+        let a = fields[0].trim()
+        let b = fields[1].trim()
+        let .Some(left) = doc.volumes.get_view(a) else { fail problem(line,"unknown earlier volume '$a'") }
+        let .Some(right) = doc.volumes.get_view(b) else { fail problem(line,"unknown earlier volume '$b'") }
+        let op: BooleanOp = if kind == "cut" { .Cut } else if kind == "union" { .Union } else { .Intersect }
+        boolean_compose(op,left.solid,right.solid)?
+    } else {
+        if h.len() != 3 || !(kind == "box" || kind == "cylinder" || kind == "cone" || kind == "sphere") {
+            fail problem(line,"volume name paint = box|cylinder|cone|sphere dimensions")
+        }
+        let mat = paint_index(doc.paints,h[2],line)?
+        if doc.paints[mat].texture != "plain" {
+            fail boolean_error("E_SOLID_MATERIAL","volumes require plain paint")
+        }
+        // A sampling preset must not change the result of a solid operation.
+        let geom = primitive_shape(kind,args.split(","),doc.vars,mat,line,doc.simple,false)?
+        boolean_from_mesh(geom.mesh,h[1],geom.start,geom.end)?
+    }
+    let offset = xyz(0.0,0.0,0.0)
+    let rotation = offset
+    let seen: Set<str> = Set.new()
+    for i in 1..clauses.len() {
+        let (op,arg) = command(clauses[i])
+        if !seen.insert(op.clone()) { fail problem(line,"duplicate volume placement '$op'") }
+        if op == "offset" { offset = triple(arg,doc.vars,1,line)? }
+        else if op == "rotate" { rotation = triple(arg,doc.vars,2,line)? }
+        else { fail problem(line,"volume placement allows only offset and rotate") }
+    }
+    if !seen.is_empty() {
+        let b = Basis { x:rotate_xyz(RIGHT,rotation),y:rotate_xyz(UP,rotation),z:rotate_xyz(FRONT,rotation) }
+        s = boolean_place(move s,b,offset)?
+    }
+    doc.volume_triangles += s.skin.triangles.len()
+    if doc.volume_triangles > 131072 { fail problem(line,"retained volume triangle limit exceeded (131072)") }
+    doc.volumes.insert(h[1].clone(),Volume { solid:move s,line })
+}
+
+priv fn boolean_shape(doc: Document, name: str, mat: u64, line: u64) -> Shape fails { Invalid } {
+    identifier(name,line)?
+    let .Some(volume) = doc.volumes.get_view(name) else { fail problem(line,"unknown earlier volume '$name'") }
+    if volume.line >= line { fail problem(line,"unknown earlier volume '$name'") }
+    if doc.paints[mat].texture != "plain" { fail boolean_error("E_SOLID_MATERIAL","volume part requires plain fallback paint") }
+    let render = boolean_render(volume.solid,mat)
+    let part = BooleanPart { donors:volume.solid.regions.clone(),owners:move render.owners }
+    Shape { mesh:move render.mesh,start:volume.solid.root.start,end:volume.solid.root.end,
+        solid_use:.Some(BooleanUse { basis:volume.solid.root.basis.clone(),frames:volume.solid.frames.clone(),part:move part }) }
+}
+
+priv fn boolean_paint(doc: Document, name: str) -> bool {
+    for part in doc.parts {
+        if part.solid_part is .Some(s) {
+            if doc.paints[part.mesh.material].name == name { return true }
+            for donor in s.donors { if doc.paints[donor.material].name == name { return true } }
+        }
+    }
+    false
 }
 
 priv fn builtin(kind: str) -> bool {
-    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape","binding"]
+    let shapes: Vec<str> = ["frame","box","cylinder","sphere","cone","extrude","loft","revolve","sweep","beam","radial","loop","machine","panel","shell","plate","form","skin","pleat","tape","binding","boolean"]
     shapes.contains(kind)
 }
 
@@ -492,13 +568,23 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         doc.faces.insert(move key,Basis { x,y,z:cross(x,y) })
     }
     let start = add(transform(b,s.start),shift)
-    record_frame(mut doc,name,parent_id,start,b,if s.virtual { "frame" } else { "part" },line)?
+    let axes = if s.solid_use is .Some(volume) {
+        Basis { x:transform(b,volume.basis.x),y:transform(b,volume.basis.y),z:transform(b,volume.basis.z) }
+    } else { b.clone() }
+    record_frame(mut doc,name,parent_id,start,axes,if s.virtual { "frame" } else { "part" },line)?
     bind_point(mut doc.vars,"${name}.start",start)
     bind_point(mut doc.vars,"${name}.end",add(transform(b,s.end),shift))
     for suffix in ["start","end"] {
         let key = "${name}.$suffix"
         doc.owners.insert(key.clone(),name.clone())
-        doc.endpoints.insert(move key,b.clone())
+        doc.endpoints.insert(move key,axes.clone())
+    }
+    if s.solid_use is .Some(volume) {
+        for i in 0..volume.frames.len() {
+            let f = boolean_frame_transform(volume.frames[i],b,shift)
+            register_socket(mut doc,name,"source_${i}_start",f.start,f.basis,line)?
+            register_socket(mut doc,name,"source_${i}_end",f.end,f.basis,line)?
+        }
     }
     if s.net is .Some(net) {
         let patch = Patch { net:move net,basis:b.clone(),shift }
@@ -537,11 +623,15 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     }
     doc.vertices += s.mesh.points.len()
     if doc.vertices > 1500000 { fail problem(line,"vertex limit exceeded") }
+    if s.solid_use.is_some() { boolean_output_precision(s.mesh,start,axes)? }
     finish_mesh(mut s.mesh,name)?
-    let extra = if s.regions.is_empty() { "" } else {
+    let extra = if s.solid_use is .Some(volume) {
+        ",\"extras\":{\"boneSolidRegions\":${std.json.encode(volume.part.donors)}}"
+    } else if s.regions.is_empty() { "" } else {
         ",\"extras\":{\"boneRegions\":${std.json.encode(s.regions)},\"boneQuadOwners\":${std.json.encode(s.owners)}}"
     }
-    doc.parts.push(Part { name:name.clone(),mesh:move s.mesh,extra:move extra })
+    let solid_part: Option<BooleanPart> = if s.solid_use is .Some(volume) { .Some(volume.part.clone()) } else { .None }
+    doc.parts.push(Part { name:name.clone(),mesh:move s.mesh,extra:move extra,solid_part:move solid_part })
 }
 
 // Geometry errors without their own span belong to the definition, not the call.
@@ -907,6 +997,8 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         doc.current_component = name.clone()
         doc.recipes.insert(name.clone(),Recipe { args:move args,body:move body,scope:doc.vars.len(),line,
             file:doc.library.clone(),import_line:doc.import_line })
+    } else if op == "volume" {
+        define_volume(mut doc,h,body,line)?
     } else if op == "part" && h.len() == 3 {
         make_parts(mut doc,name,h[2],body,SourceSpan { line,start_byte:end-body.len(),end_byte:end })?
     } else { fail problem(line,"invalid declaration '$op'") }
@@ -1016,6 +1108,9 @@ priv fn mesh_document_features(libraries: Libraries, source: str, style: str, in
     if doc.parts.is_empty() { fail problem(line,"model requires at least one part") }
     doc.links = material_links(source)?
     for link in doc.links {
+        if boolean_paint(doc,link.name) {
+            fail link_error(link,"E_SOLID_MATERIAL","solid regions require plain paint without a material link; use a separate paint name","paint")
+        }
         if !active_paint(doc,link.name) {
             fail link_error(link,"E_SLOT","choose a used paint from bindings", "paint")
         }

@@ -1,0 +1,804 @@
+namespace bone
+
+// Closed, piecewise planar solids in f64 millimetres. This is separate from
+// the axis-aligned stock grid and section-based panel paths. A raw operand
+// must be a convex oriented shell; results are certified boundary operands.
+// Boundary arrangement: split each face by potentially intersecting planes
+// of the other operand, then retain only fragments separating filled/empty.
+// The left donor wins where both operands supply the same boundary.
+priv const BOOL_EPS: f64 = 1.0e-6
+priv const BOOL_COORD: f64 = 10000.0
+priv const BOOL_INPUT: u64 = 4096
+priv const BOOL_FACES: u64 = 8192
+priv const BOOL_TRIANGLES: u64 = 32768
+priv const BOOL_REGIONS: u64 = 64
+priv const BOOL_WORK: u64 = 48000000
+
+@derive(Copy)
+priv enum BooleanOp { Cut, Union, Intersect }
+
+priv struct BooleanFrame { start: Point, end: Point, basis: Basis }
+@derive(std.Json)
+priv struct BooleanRegion { source: str, material: u64 }
+priv struct BooleanSolid {
+    root: BooleanFrame, regions: Vec<BooleanRegion>, frames: Vec<BooleanFrame>,
+    faces: Vec<BooleanFace>, bounds: BooleanBounds, skin: BooleanSkin
+}
+priv struct BooleanRender { mesh: Mesh, owners: Vec<u64> }
+priv struct BooleanPart { donors: Vec<BooleanRegion>, owners: Vec<u64> }
+priv struct BooleanSlice { owner: u64, indices: Vec<u32> }
+
+@derive(Copy)
+priv struct BooleanBounds { lo: Point, hi: Point }
+@derive(Copy)
+priv struct BooleanPlane { normal: Point, anchor: Point }
+priv struct BooleanShade { a: Point, b: Point, c: Point, na: Point, nb: Point, nc: Point }
+priv struct BooleanFace { ring: Vec<Point>, plane: BooleanPlane, bounds: BooleanBounds, shade: BooleanShade, owner: u64 }
+@derive(Copy)
+priv struct BooleanTriangle { a: u64, b: u64, c: u64, face: u64 }
+priv struct BooleanSkin { points: Vec<Point>, triangles: Vec<BooleanTriangle> }
+@derive(Copy)
+priv struct BooleanWork { count: u64 = 0 }
+
+priv fn boolean_error(code: str, message: str) -> Invalid { Invalid { code:code.clone(),message:message.clone() } }
+
+priv fn boolean_budget(mut work: BooleanWork, n: u64) fails { Invalid } {
+    if n > BOOL_WORK - work.count {
+        fail boolean_error("E_SOLID_LIMIT","solid composition exceeded its work limit (48 million geometric tests)")
+    }
+    work.count += n
+}
+
+priv fn boolean_finite(p: Point) -> bool {
+    std.f64.abs(p.x) <= BOOL_COORD && std.f64.abs(p.y) <= BOOL_COORD && std.f64.abs(p.z) <= BOOL_COORD
+}
+
+priv fn boolean_bounds_add(b: BooleanBounds, p: Point) -> BooleanBounds {
+    BooleanBounds {
+        lo:xyz(std.num.min(b.lo.x,p.x),std.num.min(b.lo.y,p.y),std.num.min(b.lo.z,p.z)),
+        hi:xyz(std.num.max(b.hi.x,p.x),std.num.max(b.hi.y,p.y),std.num.max(b.hi.z,p.z))
+    }
+}
+
+priv fn boolean_bounds(points: Vec<Point>) -> BooleanBounds {
+    let b = BooleanBounds { lo:points[0],hi:points[0] }
+    for p in points { b = boolean_bounds_add(b,p) }
+    b
+}
+
+priv fn boolean_overlap(a: BooleanBounds, b: BooleanBounds) -> bool {
+    a.hi.x+BOOL_EPS >= b.lo.x && b.hi.x+BOOL_EPS >= a.lo.x &&
+    a.hi.y+BOOL_EPS >= b.lo.y && b.hi.y+BOOL_EPS >= a.lo.y &&
+    a.hi.z+BOOL_EPS >= b.lo.z && b.hi.z+BOOL_EPS >= a.lo.z
+}
+
+priv fn boolean_contains(b: BooleanBounds, p: Point) -> bool {
+    p.x >= b.lo.x-BOOL_EPS && p.x <= b.hi.x+BOOL_EPS &&
+    p.y >= b.lo.y-BOOL_EPS && p.y <= b.hi.y+BOOL_EPS &&
+    p.z >= b.lo.z-BOOL_EPS && p.z <= b.hi.z+BOOL_EPS
+}
+
+priv fn boolean_distance(plane: BooleanPlane, p: Point) -> f64 { dot(plane.normal,sub(p,plane.anchor)) }
+
+priv fn boolean_mean(ring: Vec<Point>) -> Point {
+    let first = ring[0]
+    let sum = xyz(0.0,0.0,0.0)
+    for p in ring { sum = add(sum,sub(p,first)) }
+    add(first,mul(sum,1.0/ring.len().to_f64()))
+}
+
+// Only merge points indistinguishable at the declared modelling tolerance;
+// do not quantize coordinates or fill gaps. Keep the first representative.
+@derive(Copy, Eq, Hash)
+priv struct BooleanCell { x: i64, y: i64, z: i64 }
+priv struct BooleanWeld { points: Vec<Point> = [], cells: Map<BooleanCell,Vec<u64>> = Map.new() }
+
+priv fn boolean_weld(mut w: BooleanWeld, p: Point) -> u64 {
+    let cell = BooleanCell { x:std.f64.floor(p.x/BOOL_EPS).to_i64(), y:std.f64.floor(p.y/BOOL_EPS).to_i64(), z:std.f64.floor(p.z/BOOL_EPS).to_i64() }
+    for dx in 0..3 {
+        for dy in 0..3 {
+            for dz in 0..3 {
+                let other = BooleanCell { x:cell.x+dx.to_i64()-1,y:cell.y+dy.to_i64()-1,z:cell.z+dz.to_i64()-1 }
+                if w.cells.get_view(other) is .Some(ids) {
+                    for j in 0..ids.len() {
+                        let i = ids[j]
+                        let d = sub(w.points[i],p)
+                        if dot(d,d) <= BOOL_EPS*BOOL_EPS { return i }
+                    }
+                }
+            }
+        }
+    }
+    let i = w.points.len()
+    w.points.push(p)
+    let ids = w.cells.get_cloned(cell) ?? []
+    ids.push(i)
+    w.cells.insert(cell,move ids)
+    i
+}
+
+@derive(Copy, Eq, Hash)
+priv struct BooleanEdge { from: u64, to: u64 }
+
+priv fn boolean_next(i: u64) -> u64 { if i%3 == 2 { i-2 } else { i+1 } }
+
+// Pair directed edges, then check every vertex link is exactly one cycle.
+// The latter rejects two otherwise watertight shells meeting at a point.
+priv fn boolean_topology(skin: BooleanSkin) fails { Invalid } {
+    let count = skin.triangles.len()*3
+    let corners = Vec.with_capacity<u64>(count)
+    let incidence: Vec<u64> = Vec.filled(skin.points.len(),0)
+    let half: Map<BooleanEdge,u64> = Map.new()
+    for t in skin.triangles {
+        for v in [t.a,t.b,t.c] { corners.push(v); incidence[v] += 1 }
+        for e in [BooleanEdge { from:t.a,to:t.b }, BooleanEdge { from:t.b,to:t.c }, BooleanEdge { from:t.c,to:t.a }] {
+            if e.from == e.to || half.contains(e) {
+                fail boolean_error("E_SOLID_TOPOLOGY","solid has a collapsed edge, inconsistent winding or a non-manifold edge")
+            }
+            half.insert(e,half.len())
+        }
+    }
+    let link = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let key = BooleanEdge { from:corners[boolean_next(i)],to:corners[i] }
+        let twin = half.get_cloned(key) ?? fail boolean_error("E_SOLID_OPEN","solid has an unmatched edge; close the input or separate nearly coincident features")
+        link.push(boolean_next(twin))
+    }
+    let checked = Vec.filled(skin.points.len(),false)
+    for i in 0..count {
+        let v = corners[i]
+        if checked[v] { continue }
+        checked[v] = true
+        let j = link[i]
+        let steps: u64 = 1
+        while j != i && steps < incidence[v] { j = link[j]; steps += 1 }
+        if j != i || steps != incidence[v] { fail boolean_error("E_SOLID_TOPOLOGY","solid has a non-manifold vertex contact") }
+    }
+}
+
+priv fn boolean_volume(s: BooleanSkin) -> f64 {
+    let origin = s.points[0]
+    let volume: f64 = 0.0
+    for t in s.triangles {
+        volume += dot(sub(s.points[t.a],origin),cross(sub(s.points[t.b],origin),sub(s.points[t.c],origin)))
+    }
+    volume/6.0
+}
+
+priv fn boolean_float(p: Point) -> Point { xyz(exported(p.x),exported(p.y),exported(p.z)) }
+
+priv fn boolean_f32_key(x: f64) -> i64 { if x == 0.0 { 0 } else { x.to_f32().to_bits().to_i64() } }
+
+priv fn boolean_position_key(q: Point) -> BooleanCell {
+    BooleanCell { x:boolean_f32_key(q.x),y:boolean_f32_key(q.y),z:boolean_f32_key(q.z) }
+}
+
+priv fn boolean_face_precision(a: Point, b: Point, c: Point, n: Point) -> bool {
+    let flat = cross(sub(boolean_float(b),boolean_float(a)),sub(boolean_float(c),boolean_float(a)))
+    dot(flat,n) > 0.0 && length(flat) >= 1.0e-14
+}
+
+// Float32 conversion must not merge distinct vertices, even if they belong
+// to different shells and every individual face still has positive area.
+priv fn boolean_packable(skin: BooleanSkin, faces: Vec<BooleanFace>) fails { Invalid } {
+    let coords: Set<BooleanCell> = Set.new()
+    for p in skin.points {
+        let key = boolean_position_key(boolean_float(p))
+        if !coords.insert(key) { fail boolean_error("E_SOLID_PRECISION","distinct solid vertices merge at float32 metre precision") }
+    }
+    for t in skin.triangles {
+        if !boolean_face_precision(skin.points[t.a],skin.points[t.b],skin.points[t.c],faces[t.face].plane.normal) {
+            fail boolean_error("E_SOLID_PRECISION","solid has a collapsed or reversed face at float32 metre precision") }
+    }
+}
+
+// Recheck after the part's ordinary placements. glTF packs node-local
+// f32 metres after finish_mesh has already rounded the world coordinates.
+priv fn boolean_output_precision(m: Mesh, start: Point, b: Basis) fails { Invalid } {
+    let distinct: Map<BooleanCell,Point> = Map.new()
+    let local: Vec<Point> = []
+    let origin = mul(start,0.001)
+    for p in m.points {
+        if !boolean_finite(p) { fail boolean_error("E_SOLID_RANGE","placed solid part exceeds ±10000 mm") }
+        let delta = sub(boolean_float(p),origin)
+        let q = xyz(dot(delta,b.x).to_f32().to_f64(),dot(delta,b.y).to_f32().to_f64(),dot(delta,b.z).to_f32().to_f64())
+        let key = boolean_position_key(q)
+        if distinct.lookup(key) is .Some(before) {
+            if before.x != p.x || before.y != p.y || before.z != p.z {
+                fail boolean_error("E_SOLID_PRECISION","distinct solid vertices merge in the placed glTF mesh")
+            }
+        } else { distinct.insert(key,p) }
+        local.push(q)
+    }
+    for i in 0..(m.indices.len()/3) {
+        let a = m.indices[3*i].to_u64()
+        let d = m.indices[3*i+1].to_u64()
+        let c = m.indices[3*i+2].to_u64()
+        let ab = transform(b,sub(local[d],local[a]))
+        let ac = transform(b,sub(local[c],local[a]))
+        let n = cross(ab,ac)
+        if length(n) < 1.0e-14 || dot(n,add(m.normals[a],add(m.normals[d],m.normals[c]))) <= 0.0 {
+            fail boolean_error("E_SOLID_PRECISION","placed solid face collapses or reverses in glTF coordinates")
+        }
+    }
+}
+
+priv fn boolean_identity() -> Basis { Basis { x:RIGHT,y:UP,z:FRONT } }
+
+// Adapter for an existing closed convex tessellation, before finish_mesh
+// (still mm). A reflected placement is supported via boolean_place instead
+// of silently accepting a reversed source mesh.
+priv fn boolean_from_mesh(mesh: Mesh, source: str, start: Point, end: Point) -> BooleanSolid fails { Invalid } {
+    let n = mesh.indices.len()/3
+    if n == 0 || mesh.indices.len()%3 != 0 { fail boolean_error("E_SOLID_OPEN","solid input needs a nonempty triangle boundary") }
+    if n > BOOL_INPUT { fail boolean_error("E_SOLID_LIMIT","solid input exceeds 4096 triangles") }
+    if !boolean_finite(start) || !boolean_finite(end) { fail boolean_error("E_SOLID_RANGE","solid frame exceeds ±10000 mm") }
+    let weld = BooleanWeld {}
+    let faces: Vec<BooleanFace> = []
+    let triangles: Vec<BooleanTriangle> = []
+    for i in 0..n {
+        let ids = [mesh.indices[3*i].to_u64(),mesh.indices[3*i+1].to_u64(),mesh.indices[3*i+2].to_u64()]
+        let ids_w: Vec<u64> = []
+        for id in ids {
+            if id >= mesh.points.len() { fail boolean_error("E_SOLID_INPUT","solid input has an out-of-range index") }
+            let p = mesh.points[id]
+            if !boolean_finite(p) { fail boolean_error("E_SOLID_RANGE","solid positions must be finite within ±10000 mm") }
+            ids_w.push(boolean_weld(mut weld,p))
+        }
+        let a = weld.points[ids_w[0]]
+        let b = weld.points[ids_w[1]]
+        let c = weld.points[ids_w[2]]
+        let normal = cross(sub(b,a),sub(c,a))
+        let edge = std.num.max(length(sub(b,a)),std.num.max(length(sub(c,a)),length(sub(c,b))))
+        if edge <= BOOL_EPS || length(normal) <= BOOL_EPS*edge {
+            fail boolean_error("E_SOLID_INPUT","solid input has a triangle below the modelling tolerance")
+        }
+        let plane = BooleanPlane { normal:unit(normal),anchor:a }
+        let normals: Vec<Point> = []
+        for id in ids {
+            let v = if id < mesh.normals.len() { mesh.normals[id] } else { plane.normal }
+            normals.push(if !boolean_finite(v) || dot(v,plane.normal) <= 0.0 { plane.normal } else { unit(v) })
+        }
+        let shade = BooleanShade { a,b,c,na:normals[0],nb:normals[1],nc:normals[2] }
+        let ring: Vec<Point> = [a,b,c]
+        let bounds = boolean_bounds(ring)
+        faces.push(BooleanFace { ring:move ring,plane,bounds,shade,owner:0 })
+        triangles.push(BooleanTriangle { a:ids_w[0],b:ids_w[1],c:ids_w[2],face:i })
+    }
+    let skin = BooleanSkin { points:move weld.points,triangles:move triangles }
+    boolean_topology(skin)?
+    if boolean_volume(skin) <= BOOL_EPS*BOOL_EPS*BOOL_EPS { fail boolean_error("E_SOLID_WINDING","solid input is reversed or has no positive volume") }
+    for f in faces {
+        for p in skin.points {
+            if boolean_distance(f.plane,p) > BOOL_EPS {
+                fail boolean_error("E_SOLID_CONVEX","raw solid operand must be convex; use composition for nonconvex operands")
+            }
+        }
+    }
+    boolean_packable(skin,faces)?
+    let bounds = boolean_bounds(skin.points)
+    let root = BooleanFrame { start,end,basis:boolean_identity() }
+    BooleanSolid { root:root.clone(),regions:[BooleanRegion { source:source.clone(),material:mesh.material }],frames:[move root],faces:move faces,bounds,skin:move skin }
+}
+
+priv fn boolean_frame_transform(f: BooleanFrame, b: Basis, shift: Point) -> BooleanFrame {
+    BooleanFrame {
+        start:add(transform(b,f.start),shift), end:add(transform(b,f.end),shift),
+        basis:Basis { x:transform(b,f.basis.x),y:transform(b,f.basis.y),z:transform(b,f.basis.z) }
+    }
+}
+
+priv fn boolean_reverse(mut ring: Vec<Point>) {
+    for i in 0..(ring.len()/2) {
+        let j = ring.len()-1-i
+        let p = ring[i]
+        ring[i] = ring[j]
+        ring[j] = p
+    }
+}
+
+priv fn boolean_place(move s: BooleanSolid, b: Basis, shift: Point) -> BooleanSolid fails { Invalid } {
+    for v in [b.x,b.y,b.z] {
+        if !boolean_finite(v) || std.f64.abs(dot(v,v)-1.0) > 1.0e-10 { fail boolean_error("E_SOLID_FRAME","solid placement requires an orthonormal basis") }
+    }
+    if std.f64.abs(dot(b.x,b.y)) > 1.0e-10 || std.f64.abs(dot(b.x,b.z)) > 1.0e-10 || std.f64.abs(dot(b.y,b.z)) > 1.0e-10 {
+        fail boolean_error("E_SOLID_FRAME","solid placement requires an orthonormal basis")
+    }
+    let flip = dot(cross(b.x,b.y),b.z) < 0.0
+    for p in mut s.skin.points {
+        p = add(transform(b,p),shift)
+        if !boolean_finite(p) { fail boolean_error("E_SOLID_RANGE","placed solid exceeds ±10000 mm") }
+    }
+    if flip {
+        for t in mut s.skin.triangles { let j = t.b; t.b = t.c; t.c = j }
+    }
+    for f in mut s.faces {
+        for p in mut f.ring { p = add(transform(b,p),shift) }
+        if flip { boolean_reverse(mut f.ring) }
+        f.plane = BooleanPlane { normal:transform(b,f.plane.normal),anchor:add(transform(b,f.plane.anchor),shift) }
+        f.bounds = boolean_bounds(f.ring)
+        let h = f.shade.clone()
+        f.shade = BooleanShade {
+            a:add(transform(b,h.a),shift),b:add(transform(b,h.b),shift),c:add(transform(b,h.c),shift),
+            na:transform(b,h.na),nb:transform(b,h.nb),nc:transform(b,h.nc)
+        }
+    }
+    s.root = boolean_frame_transform(s.root,b,shift)
+    for f in mut s.frames {
+        f = boolean_frame_transform(f,b,shift)
+        if !boolean_finite(f.start) || !boolean_finite(f.end) { fail boolean_error("E_SOLID_RANGE","placed solid frame exceeds ±10000 mm") }
+    }
+    boolean_packable(s.skin,s.faces)?
+    s.bounds = boolean_bounds(s.skin.points)
+    move s
+}
+
+// A polygon is cut only when it has strict vertices on both sides. Insert
+// the exact intersection in both children. Vertices within eps belong to
+// the cutting plane; repeated near-identical corners are not new edges.
+priv fn boolean_push(mut ring: Vec<Point>, p: Point) {
+    if ring.is_empty() || length(sub(p,ring[ring.len()-1])) > BOOL_EPS { ring.push(p) }
+}
+
+priv fn boolean_clip(ring: Vec<Point>, plane: BooleanPlane) -> Option<(Vec<Point>,Vec<Point>)> fails { Invalid } {
+    let sides: Vec<f64> = []
+    let pos = false
+    let neg = false
+    for p in ring {
+        let d = boolean_distance(plane,p)
+        sides.push(if std.f64.abs(d) <= BOOL_EPS { 0.0 } else { d })
+        pos = pos || d > BOOL_EPS
+        neg = neg || d < -BOOL_EPS
+    }
+    if !pos || !neg { return .None }
+    let front: Vec<Point> = []
+    let back: Vec<Point> = []
+    for i in 0..ring.len() {
+        let j = (i+1)%ring.len()
+        let di = sides[i]
+        let dj = sides[j]
+        let p = ring[i]
+        if di >= 0.0 { boolean_push(mut front,p) }
+        if di <= 0.0 { boolean_push(mut back,p) }
+        if di*dj < 0.0 {
+            let q = add(p,mul(sub(ring[j],p),di/(di-dj)))
+            boolean_push(mut front,q)
+            boolean_push(mut back,q)
+        }
+    }
+    if length(sub(front[0],front[front.len()-1])) <= BOOL_EPS { let _ = front.pop() ?? front[0] }
+    if length(sub(back[0],back[back.len()-1])) <= BOOL_EPS { let _ = back.pop() ?? back[0] }
+    if front.len() < 3 || back.len() < 3 { fail boolean_error("E_SOLID_PRECISION","a solid split is below the modelling tolerance") }
+    .Some((move front,move back))
+}
+
+priv fn boolean_ray(s: BooleanSolid, p: Point, direction: Point, mut work: BooleanWork) -> Option<bool> fails { Invalid } {
+    let winding: i64 = 0
+    boolean_budget(mut work,s.faces.len())?
+    for f in s.faces {
+        let denom = dot(f.plane.normal,direction)
+        if std.f64.abs(denom) < 1.0e-12 { continue }
+        let t = -boolean_distance(f.plane,p)/denom
+        if t < 0.0 { continue }
+        let q = add(p,mul(direction,t))
+        if !boolean_contains(f.bounds,q) { continue }
+        let outside = false
+        let ambiguous = false
+        boolean_budget(mut work,f.ring.len())?
+        for i in 0..f.ring.len() {
+            let a = f.ring[i]
+            let edge = sub(f.ring[(i+1)%f.ring.len()],a)
+            let d = dot(cross(edge,sub(q,a)),f.plane.normal)/length(edge)
+            if d < -BOOL_EPS { outside = true; break }
+            if d <= BOOL_EPS { ambiguous = true }
+        }
+        if outside { continue }
+        if ambiguous || t*length(direction) <= BOOL_EPS { return .None }
+        if denom > 0.0 { winding += 1 } else { winding -= 1 }
+    }
+    if winding != 0 && winding != 1 { return .None }
+    .Some(winding == 1)
+}
+
+priv fn boolean_inside(s: BooleanSolid, p: Point, mut work: BooleanWork) -> bool fails { Invalid } {
+    if !boolean_contains(s.bounds,p) { return false }
+    for d in [xyz(1.0,0.37291,0.69183),xyz(-0.17563,1.0,0.40687),xyz(0.45371,-0.72131,1.0),xyz(-0.61439,-0.35927,-1.0)] {
+        if boolean_ray(s,p,d,mut work)? is .Some(inside) { return inside }
+    }
+    fail boolean_error("E_SOLID_PRECISION","solid classification is ambiguous; separate nearly coincident features")
+}
+
+priv fn boolean_fill(op: BooleanOp, a: bool, b: bool) -> bool {
+    match op { .Cut => a && !b, .Union => a || b, .Intersect => a && b, }
+}
+
+@derive(Copy)
+priv struct BooleanTrace { a: Point, b: Point }
+
+// Intersect the actual donor polygon with the receiver's plane. An AABB
+// overlap alone is not enough: extending every cylinder side plane across
+// a cap generates a quadratic arrangement even far outside the port.
+priv fn boolean_trace(plane: BooleanPlane, g: BooleanFace) -> Option<BooleanTrace> {
+    let axis = cross(plane.normal,g.plane.normal)
+    if dot(axis,axis) < 1.0e-20 { return .None }
+    let origin = g.ring[0]
+    let lo = std.f64.MAX
+    let hi = -std.f64.MAX
+    let a = origin
+    let b = origin
+    for i in 0..g.ring.len() {
+        let p = g.ring[i]
+        let q = g.ring[(i+1)%g.ring.len()]
+        let d = boolean_distance(plane,p)
+        let e = boolean_distance(plane,q)
+        let hit = if std.f64.abs(d) <= BOOL_EPS { p }
+            else if (d > BOOL_EPS && e < -BOOL_EPS) || (d < -BOOL_EPS && e > BOOL_EPS) { add(p,mul(sub(q,p),d/(d-e))) }
+            else { continue }
+        let t = dot(sub(hit,origin),axis)
+        if t < lo { lo = t; a = hit }
+        if t > hi { hi = t; b = hit }
+    }
+    if length(sub(b,a)) <= BOOL_EPS { return .None }
+    .Some(BooleanTrace { a,b })
+}
+
+// Clip the trace interval against a convex fragment's edge halfspaces.
+// A point hit does not change occupancy and cannot introduce a cut alone.
+priv fn boolean_trace_hits(ring: Vec<Point>, n: Point, trace: BooleanTrace) -> bool {
+    let lo = 0.0
+    let hi = 1.0
+    for i in 0..ring.len() {
+        let p = ring[i]
+        let e = sub(ring[(i+1)%ring.len()],p)
+        let inward = cross(n,e)
+        let slack = BOOL_EPS*length(e)
+        let a = dot(inward,sub(trace.a,p))+slack
+        let b = dot(inward,sub(trace.b,p))+slack
+        if a < 0.0 && b < 0.0 { return false }
+        if a < 0.0 { lo = std.num.max(lo,a/(a-b)) }
+        if b < 0.0 { hi = std.num.min(hi,a/(a-b)) }
+        if lo >= hi { return false }
+    }
+    (hi-lo)*length(sub(trace.b,trace.a)) > 2.0*BOOL_EPS
+}
+
+priv fn boolean_fragments(f: BooleanFace, against: BooleanSolid, mut work: BooleanWork) -> Vec<Vec<Point>> fails { Invalid } {
+    let fragments: Vec<Vec<Point>> = [f.ring.clone()]
+    if !boolean_overlap(f.bounds,against.bounds) { return move fragments }
+    boolean_budget(mut work,against.faces.len())?
+    for g in against.faces {
+        if !boolean_overlap(f.bounds,g.bounds) { continue }
+        boolean_budget(mut work,g.ring.len())?
+        let .Some(trace) = boolean_trace(f.plane,g) else { continue }
+        let count = fragments.len()
+        for i in 0..count {
+            boolean_budget(mut work,2*fragments[i].len())?
+            if !boolean_trace_hits(fragments[i],f.plane.normal,trace) { continue }
+            if boolean_clip(fragments[i],g.plane)? is .Some((a,b)) {
+                if fragments.len() >= 512 { fail boolean_error("E_SOLID_LIMIT","solid face split exceeds 512 fragments") }
+                fragments[i] = move a
+                fragments.push(move b)
+            }
+        }
+    }
+    move fragments
+}
+
+priv fn boolean_boundary(mut faces: Vec<BooleanFace>, from: BooleanSolid, against: BooleanSolid, op: BooleanOp, left: bool, owner_base: u64, mut work: BooleanWork) fails { Invalid } {
+    for f in from.faces {
+        let fragments = boolean_fragments(f,against,mut work)?
+        for ring in fragments {
+            let centre = boolean_mean(ring)
+            let bias = mul(f.plane.normal,4.0*BOOL_EPS)
+            let inside = boolean_inside(against,sub(centre,bias),mut work)?
+            let outside = boolean_inside(against,add(centre,bias),mut work)?
+            // Wherever the other operand also changes sides, its boundary
+            // is coincident here. Resolve the ownership only on the left pass.
+            if !left && inside != outside { continue }
+            let front = if left { boolean_fill(op,false,outside) } else { boolean_fill(op,outside,false) }
+            let back = if left { boolean_fill(op,true,inside) } else { boolean_fill(op,inside,true) }
+            if front == back { continue }
+            if faces.len() >= BOOL_FACES { fail boolean_error("E_SOLID_LIMIT","solid result exceeds 8192 boundary fragments") }
+            let r = ring.clone()
+            let plane = f.plane
+            let shade = f.shade.clone()
+            if front {
+                boolean_reverse(mut r)
+                plane.normal = mul(plane.normal,-1.0)
+                shade.na = mul(shade.na,-1.0)
+                shade.nb = mul(shade.nb,-1.0)
+                shade.nc = mul(shade.nc,-1.0)
+            }
+            let bounds = boolean_bounds(r)
+            faces.push(BooleanFace { ring:move r,plane,shade,bounds,owner:owner_base+f.owner })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct BooleanKnot { t: f64, id: u64 }
+
+priv fn boolean_knot_order(a: BooleanKnot, b: BooleanKnot) -> Ordering {
+    if a.t < b.t { .Less } else if a.t > b.t { .Greater } else { .Equal }
+}
+
+priv fn boolean_emit(mut triangles: Vec<BooleanTriangle>, points: Vec<Point>, t: BooleanTriangle, n: Point) fails { Invalid } {
+    if triangles.len() >= BOOL_TRIANGLES { fail boolean_error("E_SOLID_LIMIT","solid result exceeds 32768 triangles") }
+    let a = points[t.a]
+    let b = points[t.b]
+    let c = points[t.c]
+    if dot(cross(sub(b,a),sub(c,a)),n) <= 0.0 {
+        fail boolean_error("E_SOLID_PRECISION","solid boundary has a collapsed or reversed face")
+    }
+    triangles.push(t)
+}
+
+// Split T-junctions before triangulating. A clipping plane on one face may
+// terminate at the edge of its neighbour; the same positional knots must
+// appear on both sides even across provenance or render-vertex seams.
+priv fn boolean_conform(faces: Vec<BooleanFace>, mut work: BooleanWork) -> BooleanSkin fails { Invalid } {
+    let w = BooleanWeld {}
+    let rings: Vec<Vec<u64>> = []
+    for f in faces {
+        let ids: Vec<u64> = []
+        for p in f.ring { ids.push(boolean_weld(mut w,p)) }
+        rings.push(move ids)
+    }
+    let boundary_count = w.points.len()
+    if boundary_count > BOOL_TRIANGLES { fail boolean_error("E_SOLID_LIMIT","solid result exceeds 32768 boundary vertices") }
+    let triangles: Vec<BooleanTriangle> = []
+    for i in 0..faces.len() {
+        let .Some(ids) = rings.get_view(i) else { fail boolean_error("E_SOLID_INPUT","missing solid ring") }
+        let border: Vec<u64> = []
+        let .Some(f) = faces.get_view(i) else { fail boolean_error("E_SOLID_INPUT","missing solid face") }
+        boolean_budget(mut work,ids.len()*boundary_count)?
+        for j in 0..ids.len() {
+            let a = ids[j]
+            let b = ids[(j+1)%ids.len()]
+            if a == b { fail boolean_error("E_SOLID_PRECISION","solid edge collapsed at the modelling tolerance") }
+            border.push(a)
+            let p = w.points[a]
+            let d = sub(w.points[b],p)
+            let d2 = dot(d,d)
+            let bounds = boolean_bounds_add(BooleanBounds { lo:p,hi:p },w.points[b])
+            let knots: Vec<BooleanKnot> = []
+            for k in 0..boundary_count {
+                if k == a || k == b || !boolean_contains(bounds,w.points[k]) { continue }
+                let delta = sub(w.points[k],p)
+                let t = dot(delta,d)/d2
+                if t <= 0.0 || t >= 1.0 || length(sub(delta,mul(d,t))) > BOOL_EPS { continue }
+                knots.push(BooleanKnot { t,id:k })
+            }
+            knots.sort_by(boolean_knot_order)
+            for knot in knots { border.push(knot.id) }
+        }
+        let n = f.plane.normal
+        if border.len() == 3 {
+            boolean_emit(mut triangles,w.points,BooleanTriangle { a:border[0],b:border[1],c:border[2],face:i },n)?
+        } else {
+            let centre = w.points.len()
+            w.points.push(boolean_mean(f.ring))
+            for j in 0..border.len() {
+                boolean_emit(mut triangles,w.points,BooleanTriangle { a:centre,b:border[j],c:border[(j+1)%border.len()],face:i },n)?
+            }
+        }
+    }
+    let skin = BooleanSkin { points:move w.points,triangles:move triangles }
+    boolean_topology(skin)?
+    move skin
+}
+
+// Edge pairing certifies connectivity, not that the boundary is embedded
+// in space. Check the actual conformed triangles (including inserted knots),
+// so only contacts retained by the operation can invalidate its result.
+// Use modelling tolerance for vertex-plane proximity, but don't inflate the
+// triangle in its plane or turn a shallow valid seam into a coplanar overlap.
+priv const BOOL_CONTACT_ROUND: f64 = 1.0e-9
+
+priv struct BooleanPatch {
+    triangle: BooleanTriangle, bounds: BooleanBounds, sweep: f64,
+    plane: BooleanPlane, ab: BooleanPlane, bc: BooleanPlane, ca: BooleanPlane
+}
+
+priv fn boolean_axis(p: Point, axis: u64) -> f64 {
+    if axis == 0 { p.x } else if axis == 1 { p.y } else { p.z }
+}
+
+priv fn boolean_patch_order(a: BooleanPatch, b: BooleanPatch) -> Ordering {
+    if a.sweep < b.sweep { .Less } else if a.sweep > b.sweep { .Greater } else { .Equal }
+}
+
+priv fn boolean_patch(t: BooleanTriangle, points: Vec<Point>, axis: u64) -> BooleanPatch {
+    let a = points[t.a]
+    let b = points[t.b]
+    let c = points[t.c]
+    let bounds = boolean_bounds_add(boolean_bounds_add(BooleanBounds { lo:a,hi:a },b),c)
+    let n = unit(cross(sub(b,a),sub(c,a)))
+    BooleanPatch { triangle:t,bounds,sweep:boolean_axis(bounds.lo,axis),
+        plane:BooleanPlane { normal:n,anchor:a },
+        ab:BooleanPlane { normal:cross(n,unit(sub(b,a))),anchor:a },
+        bc:BooleanPlane { normal:cross(n,unit(sub(c,b))),anchor:b },
+        ca:BooleanPlane { normal:cross(n,unit(sub(a,c))),anchor:c } }
+}
+
+priv fn boolean_patch_has(p: BooleanPatch, id: u64) -> bool {
+    id == p.triangle.a || id == p.triangle.b || id == p.triangle.c
+}
+
+priv fn boolean_patch_covers(p: BooleanPatch, q: Point) -> bool {
+    boolean_distance(p.ab,q) >= -BOOL_CONTACT_ROUND && boolean_distance(p.bc,q) >= -BOOL_CONTACT_ROUND &&
+        boolean_distance(p.ca,q) >= -BOOL_CONTACT_ROUND
+}
+
+// A shared full edge is allowed. Any other edge can meet the triangle only
+// at its own shared endpoint, not at a foreign vertex or in a face interior.
+priv fn boolean_edge_contact(patch: BooleanPatch, points: Vec<Point>, ai: u64, bi: u64) -> bool {
+    let shared_a = boolean_patch_has(patch,ai)
+    let shared_b = boolean_patch_has(patch,bi)
+    if shared_a && shared_b { return false }
+    let a = points[ai]
+    let b = points[bi]
+    let da = if shared_a { 0.0 } else { boolean_distance(patch.plane,a) }
+    let db = if shared_b { 0.0 } else { boolean_distance(patch.plane,b) }
+    if !shared_a && std.f64.abs(da) <= BOOL_EPS && boolean_patch_covers(patch,a) { return true }
+    if !shared_b && std.f64.abs(db) <= BOOL_EPS && boolean_patch_covers(patch,b) { return true }
+    let edge = sub(b,a)
+    if std.f64.abs(da) <= BOOL_CONTACT_ROUND && std.f64.abs(db) <= BOOL_CONTACT_ROUND {
+        // Clip the coplanar segment, including crossed edges with no vertex
+        // of either triangle inside the other one.
+        let lo = 0.0
+        let hi = 1.0
+        for side in [patch.ab,patch.bc,patch.ca] {
+            let x = boolean_distance(side,a)
+            let y = boolean_distance(side,b)
+            if std.f64.abs(x) <= BOOL_CONTACT_ROUND { x = 0.0 }
+            if std.f64.abs(y) <= BOOL_CONTACT_ROUND { y = 0.0 }
+            if x < 0.0 && y < 0.0 { return false }
+            if x < 0.0 { lo = std.num.max(lo,x/(x-y)) }
+            if y < 0.0 { hi = std.num.min(hi,x/(x-y)) }
+            if lo > hi { return false }
+        }
+        let size = length(edge)
+        return (!shared_a || hi*size > BOOL_EPS) && (!shared_b || (1.0-lo)*size > BOOL_EPS)
+    }
+    if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+        return boolean_patch_covers(patch,add(a,mul(edge,da/(da-db))))
+    }
+    false
+}
+
+priv fn boolean_triangle_contact(p: BooleanPatch, t: BooleanTriangle, points: Vec<Point>) -> bool {
+    // Opposite copies of one triangle can pair with each other, but cannot
+    // bound a volume even when another disconnected shell has positive volume.
+    if boolean_patch_has(p,t.a) && boolean_patch_has(p,t.b) && boolean_patch_has(p,t.c) { return true }
+    boolean_edge_contact(p,points,t.a,t.b) || boolean_edge_contact(p,points,t.b,t.c) || boolean_edge_contact(p,points,t.c,t.a)
+}
+
+priv fn boolean_embedding(skin: BooleanSkin, bounds: BooleanBounds, mut work: BooleanWork) fails { Invalid } {
+    let span = sub(bounds.hi,bounds.lo)
+    let axis: u64 = if span.x >= span.y && span.x >= span.z { 0 } else if span.y >= span.z { 1 } else { 2 }
+    let patches = Vec.with_capacity<BooleanPatch>(skin.triangles.len())
+    boolean_budget(mut work,skin.triangles.len())?
+    for t in skin.triangles { patches.push(boolean_patch(t,skin.points,axis)) }
+    patches.sort_by(boolean_patch_order)
+    for i in 0..patches.len() {
+        let .Some(a) = patches.get_view(i) else { fail boolean_error("E_SOLID_INPUT","missing solid triangle") }
+        let end = boolean_axis(a.bounds.hi,axis)+BOOL_EPS
+        for j in (i+1)..patches.len() {
+            let .Some(b) = patches.get_view(j) else { fail boolean_error("E_SOLID_INPUT","missing solid triangle") }
+            boolean_budget(mut work,1)?
+            if b.sweep > end { break }
+            if !boolean_overlap(a.bounds,b.bounds) { continue }
+            boolean_budget(mut work,6)?
+            if boolean_triangle_contact(a,b.triangle,skin.points) || boolean_triangle_contact(b,a.triangle,skin.points) {
+                fail boolean_error("E_SOLID_TOPOLOGY","solid boundary has a nonincident face or edge contact")
+            }
+        }
+    }
+}
+
+priv fn boolean_compose(op: BooleanOp, a: BooleanSolid, b: BooleanSolid) -> BooleanSolid fails { Invalid } {
+    if a.regions.len()+b.regions.len() > BOOL_REGIONS { fail boolean_error("E_SOLID_LIMIT","solid composition exceeds 64 source occurrences") }
+    let work = BooleanWork {}
+    let faces: Vec<BooleanFace> = []
+    boolean_boundary(mut faces,a,b,op,true,0,mut work)?
+    boolean_boundary(mut faces,b,a,op,false,a.regions.len(),mut work)?
+    if faces.is_empty() { fail boolean_error("E_SOLID_EMPTY","solid result has no boundary enclosing positive volume") }
+    let skin = boolean_conform(faces,mut work)?
+    let bounds = boolean_bounds(skin.points)
+    boolean_embedding(skin,bounds,mut work)?
+    boolean_packable(skin,faces)?
+    if boolean_volume(skin) <= BOOL_EPS*BOOL_EPS*BOOL_EPS { fail boolean_error("E_SOLID_WINDING","solid result has no positive volume") }
+    let regions = a.regions.clone()
+    let frames = a.frames.clone()
+    for donor in b.regions { regions.push(donor.clone()) }
+    for frame in b.frames { frames.push(frame.clone()) }
+    BooleanSolid { root:a.root.clone(),regions:move regions,frames:move frames,faces:move faces,bounds,skin:move skin }
+}
+
+// The result keeps interpolated donor shading normals. UVs are new planar
+// projections, reset per source triangle, with a physical 32 mm base scale.
+priv fn boolean_normal(f: BooleanFace, p: Point) -> Point {
+    let u = sub(f.shade.b,f.shade.a)
+    let v = sub(f.shade.c,f.shade.a)
+    let d = sub(p,f.shade.a)
+    let axis = cross(u,v)
+    let scale = dot(axis,axis)
+    let beta = dot(cross(d,v),axis)/scale
+    let gamma = dot(cross(u,d),axis)/scale
+    let n = add(mul(f.shade.na,1.0-beta-gamma),add(mul(f.shade.nb,beta),mul(f.shade.nc,gamma)))
+    if dot(n,f.plane.normal) > BOOL_EPS { unit(n) } else { f.plane.normal }
+}
+
+priv fn boolean_render(s: BooleanSolid, fallback: u64) -> BooleanRender {
+    let mesh = Mesh { points:[], normals:[], indices:[], uv:[], tangents:[], material:fallback }
+    let owners: Vec<u64> = []
+    for t in s.skin.triangles {
+        let f = s.faces[t.face]
+        let n_plane = f.plane.normal
+        let axis = geo_any_tangent(n_plane)
+        let u = unit(sub(axis,mul(n_plane,dot(axis,n_plane))))
+        let v = cross(n_plane,u)
+        let a = s.skin.points[t.a]
+        let b = s.skin.points[t.b]
+        let c = s.skin.points[t.c]
+        let coords: Vec<UV> = [boolean_uv(a,f.shade.a,u,v),boolean_uv(b,f.shade.a,u,v),boolean_uv(c,f.shade.a,u,v)]
+        let x = (coords[1].u-coords[0].u)*(coords[2].v-coords[0].v)
+        let y = (coords[1].v-coords[0].v)*(coords[2].u-coords[0].u)
+        // A valid 3D sliver can collapse in f32 UVs far from its chart
+        // origin. Give only that triangle an edge-aligned local origin.
+        if x-y <= 2.0e-6*(std.f64.abs(x)+std.f64.abs(y)) || boolean_uv_min_edge(coords) < 1.0e-6 {
+            u = unit(sub(b,a))
+            v = unit(cross(n_plane,u))
+            coords[0] = UV { u:0.0,v:0.0,sign:1.0 }
+            coords[1] = UV { u:length(sub(b,a))/UV_SCALE,v:0.0,sign:1.0 }
+            coords[2] = boolean_uv(c,a,u,v)
+        }
+        let first = mesh.points.len()
+        let corners = [a,b,c]
+        for i in 0..3 {
+            let p = corners[i]
+            let n = boolean_normal(f,p)
+            vertex(mut mesh,p,n,coords[i],u)
+        }
+        triangle(mut mesh,first,first+1,first+2)
+        owners.push(f.owner)
+    }
+    boolean_chart(mut mesh)
+    BooleanRender { mesh:move mesh,owners:move owners }
+}
+
+priv fn boolean_uv(p: Point, origin: Point, u: Point, v: Point) -> UV {
+    let d = sub(p,origin)
+    UV { u:(dot(d,u)/UV_SCALE).to_f32().to_f64(),v:(dot(d,v)/UV_SCALE).to_f32().to_f64(),sign:1.0 }
+}
+
+priv fn boolean_uv_min_edge(coords: Vec<UV>) -> f64 {
+    let edge = std.f64.MAX
+    for i in 0..3 {
+        let a = coords[i]
+        let b = coords[(i+1)%3]
+        edge = std.num.min(edge,std.num.max(std.f64.abs(b.u-a.u),std.f64.abs(b.v-a.v)))
+    }
+    edge
+}
+
+priv fn boolean_chart(mut mesh: Mesh) {
+    mesh.charts.push(UvChart { surface:"solid_projection",first_index:0,index_count:mesh.indices.len(),scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE), v_mm_per_uv:.Some(UV_SCALE) })
+}
+
+// Ordered slices share a single attribute stream. Quality continues to
+// use the whole boundary; each primitive only partitions index payloads.
+priv fn boolean_slices(s: BooleanPart, indices: Vec<u32>) -> Vec<BooleanSlice> {
+    let grouped: Vec<Vec<u32>> = Vec.filled(s.donors.len(),[])
+    for i in 0..s.owners.len() {
+        let owner = s.owners[i]
+        for j in (3*i)..(3*i+3) { grouped[owner].push(indices[j]) }
+    }
+    let slices: Vec<BooleanSlice> = []
+    for owner in 0..grouped.len() {
+        if !grouped[owner].is_empty() { slices.push(BooleanSlice { owner,indices:grouped[owner].clone() }) }
+    }
+    slices
+}

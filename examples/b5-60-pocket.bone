@@ -1,0 +1,8 @@
+model AngledBlindPocket
+paint casework = 0.28,0.30,0.33
+paint wall = 0.68,0.22,0.10
+param floor_y = 21mm
+volume housing casework = box 96mm,38mm,62mm,5mm
+volume drill wall = cylinder 7mm,40mm,0mm | offset 9mm,floor_y,-7mm | rotate 0deg,0deg,-18deg
+volume pocket = cut housing,drill
+part body casework = boolean pocket

@@ -90,13 +90,19 @@ priv fn material_links(text: str) -> Vec<MaterialLink> fails { Invalid } {
 priv fn bound_source(libraries: Libraries, text: str, style: str, edit: Edit) -> str fails { Invalid } {
     let d = document(libraries,text,style,false)?
     let id = edit.definition_id
-    if !id.starts_with("paint:") || !active_paint(d,id[6..id.len()]) {
+    if !id.starts_with("paint:") {
+        fail Invalid { code:"E_SLOT", message:"choose a paint:NAME from bindings" }
+    }
+    let name = id[6..id.len()]
+    if boolean_paint(d,name) {
+        fail Invalid { code:"E_SOLID_MATERIAL", message:"$id: volume parts require plain paints without external materials" }
+    }
+    if !active_paint(d,name) {
         fail Invalid { code:"E_SLOT", message:"choose a paint:NAME from bindings" }
     }
     if !safe_relative(edit.value) || edit.value.contains("=") || edit.value.trim() != edit.value {
         fail Invalid { code:"E_MATERIAL_PATH", message:"use a relative .json or .fiber path inside the project" }
     }
-    let name = id[6..id.len()]
     for link in d.links {
         if link.name == name {
             let span = link.source
