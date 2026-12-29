@@ -209,9 +209,10 @@ priv fn feature_direction(key: str) -> Point fails { Invalid } {
 priv fn feature_normal(t: ContactTriangle) -> Point { cross(sub(t.b,t.a),sub(t.c,t.a)) }
 
 // The face predicate is directional, not a persistent identity. Select
-// edge-connected triangles on the outermost matching support plane, after
-// welding attribute seams. Vertex-only contact does not join candidates.
-priv struct FeatureFace { tris: Vec<ContactTriangle>, boundary: Vec<FeatureSegment>, origin: Point, axes: Basis, bounds: ContactBounds }
+// edge-connected triangles on the outermost matching support plane. Use
+// authored IDs if present, or weld legacy attribute seams. Vertex-only
+// contact does not join candidates.
+priv struct FeatureFace { tris: Vec<ContactTriangle>, boundary: Vec<FeatureSegment>, origin: Point, axes: Basis, bounds: ContactBounds, authored: bool }
 @derive(Copy)
 priv struct FeatureSegment { a: Point, b: Point }
 @derive(Copy)
@@ -307,7 +308,8 @@ priv fn feature_seat(f: FeatureFace, fields: Vec<f64>) -> FeatureEvidence {
         if feature_rect(a,b,u,v,w+eps,h+eps) { near = true }
     }
     let status = if !centre || intrudes { "overhang" } else if near { "unchecked_boundary_tolerance" } else if corners < 4 { "overhang" } else { "supported" }
-    FeatureEvidence { status,method:"centre/corners plus continuous clipping of every welded face boundary against the rectangular footprint",
+    let boundary = if f.authored { "physical face boundary" } else { "welded face boundary" }
+    FeatureEvidence { status,method:"centre/corners plus continuous clipping of every $boundary against the rectangular footprint",
         uncertainty:"planar patches only; boundaries within 0.001 mm of the footprint are unchecked; this is support, not an obstruction or load verdict",
         centre_supported:.Some(centre),supported_corners:.Some(corners),samples:5,hits:corners+(if centre { 1 } else { 0 }),
         tests,test_limit:11*FEATURE_FACE_TRIANGLES,tolerance_mm:.Some(FEATURE_PLANE_MM),
@@ -541,6 +543,14 @@ priv fn feature_check_competitors(mesh: Mesh, members: Vec<u64>, dir: Point, poi
     }
 }
 
+priv fn feature_indexed_vertex(id: u64, p: Point, mut slots: Map<u64,u64>, mut points: Vec<Point>) -> u64 {
+    if slots.get_cloned(id) is .Some(slot) { return slot }
+    let slot = points.len()
+    points.push(p)
+    slots.insert(id,slot)
+    slot
+}
+
 priv fn feature_face(doc: Document, i: u64, key: str) -> FeatureFace fails { Invalid } {
     let dir = feature_face_direction(key)?
     let mesh = doc.parts[i].mesh
@@ -553,13 +563,24 @@ priv fn feature_face(doc: Document, i: u64, key: str) -> FeatureFace fails { Inv
     let points: Vec<Point> = []
     let weld: Vec<u64> = []
     let buckets: Map<QualityCell,Vec<u64>> = Map.new()
+    let ids: Vec<u64> = if mesh.topology is .Some(t) { t.ids.clone() } else { [] }
+    let authored = !ids.is_empty()
+    let slots: Map<u64,u64> = Map.new()
     let parents: Vec<u64> = []
     let edges: Map<QualityEdge,FeatureEdge> = Map.new()
     for j in members {
         let t = contact_triangle(mesh,j)
-        let a = feature_vertex(t.a,mut points,mut buckets,mut weld)
-        let b = feature_vertex(t.b,mut points,mut buckets,mut weld)
-        let c = feature_vertex(t.c,mut points,mut buckets,mut weld)
+        // Render splits share a physical ID; touching edges with different
+        // IDs remain disconnected. Only legacy meshes need geometric welds.
+        let (a,b,c) = if authored {
+            let k = 3*j
+            (feature_indexed_vertex(ids[mesh.indices[k].to_u64()],t.a,mut slots,mut points),
+                feature_indexed_vertex(ids[mesh.indices[k+1].to_u64()],t.b,mut slots,mut points),
+                feature_indexed_vertex(ids[mesh.indices[k+2].to_u64()],t.c,mut slots,mut points))
+        } else {
+            (feature_vertex(t.a,mut points,mut buckets,mut weld),feature_vertex(t.b,mut points,mut buckets,mut weld),
+                feature_vertex(t.c,mut points,mut buckets,mut weld))
+        }
         if a == b || b == c || c == a { fail feature_error("E_FEATURE_AMBIGUOUS","a candidate triangle collapsed at seam weld tolerance; inspect source or try another axis") }
         let k = tris.len()
         parents.push(k)
@@ -608,7 +629,7 @@ priv fn feature_face(doc: Document, i: u64, key: str) -> FeatureFace fails { Inv
     let hint = if std.f64.abs(dot(x,normal)) < 0.95 { x } else { y }
     let axes = feature_basis(hint,normal)
     feature_check_competitors(mesh,members,dir,points,origin,axes,key)?
-    FeatureFace { tris:move tris,boundary:move boundary,origin,axes,bounds }
+    FeatureFace { tris:move tris,boundary:move boundary,origin,axes,bounds,authored }
 }
 
 priv fn feature_face_match(doc: Document, i: u64, key: str, f: FeatureFace) -> FeatureMatch {

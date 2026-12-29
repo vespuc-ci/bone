@@ -2,12 +2,13 @@ namespace bone
 
 priv const FUNCTION_WORK: u64 = 1048576
 priv const FUNCTION_VERTICES: u64 = 4096
+priv const FUNCTION_FACES: u64 = 4096
 priv const FUNCTION_SLOTS: u64 = 16384
 priv const FUNCTION_DEPTH: u64 = 16
 
 @derive(Copy)
 priv struct FunctionBudget {
-    work: u64 = FUNCTION_WORK, vertices: u64 = FUNCTION_VERTICES, slots: u64 = FUNCTION_SLOTS
+    work: u64 = FUNCTION_WORK, vertices: u64 = FUNCTION_VERTICES, faces: u64 = FUNCTION_FACES, slots: u64 = FUNCTION_SLOTS
 }
 
 priv struct FunctionExpr { text: str = "", names: u64 = 0 }
@@ -20,11 +21,13 @@ priv struct SectionFunction {
 }
 priv struct SectionFunctions {
     ids: Map<str,u64> = Map.new(), defs: Vec<SectionFunction> = [], budget: FunctionBudget = FunctionBudget {},
-    visible: Set<str> = Set.new()
+    visible: Set<str> = Set.new(), topology: Map<str,TopologyFunction> = Map.new()
 }
 
+priv fn function_fits(left: u64, each: u64, count: u64) -> bool { count == 0 || each <= left/count }
+
 priv fn function_spend(mut left: u64, each: u64, count: u64, label: str, cap: u64, line: u64) fails { Invalid } {
-    if count != 0 && each > left/count { fail problem(line,"section function $label budget exceeded (maximum $cap)") }
+    if !function_fits(left,each,count) { fail problem(line,"section function $label budget exceeded (maximum $cap)") }
     left -= each*count
 }
 
@@ -72,6 +75,11 @@ priv fn function_actuals(text: str, open: u64, line: u64) -> Vec<FunctionExpr> f
 
 priv fn define_function(mut functions: SectionFunctions, head: Vec<str>, body: str, scope: u64, file: str, line: u64) fails { Invalid } {
     let n = head.len()
+    if n >= 4 && head[n-2] == "->" && head[n-1] == "topology" {
+        let def = read_topology_function(head,body,scope,file,line)?
+        functions.topology.insert(head[1].clone(),move def)
+        return
+    }
     if n < 4 || head[n-2] != "->" || head[n-1] != "section" {
         fail problem(line,"expected function name [name:kind ...] -> section = body")
     }
