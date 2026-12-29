@@ -1,0 +1,6 @@
+model BridgePlate
+paint forged = 0.29,0.41,0.48,0.72,0.34
+section blank = -60mm:-23mm,-58mm:-28mm,-53mm:-30mm,53mm:-30mm,58mm:-28mm,60mm:-23mm,60mm:16mm,57mm:22mm,42mm:33mm,36mm:35mm,-36mm:35mm,-42mm:33mm,-57mm:22mm,-60mm:16mm
+section bore = circle 10mm
+section mount = circle 3.2mm
+part plate forged = panel blank,7mm ; pocket bore,0mm,2.5mm,5mm ; through mount,-44mm,-11mm,2,88mm,0mm ; edge top bevel 1.2mm ; edge bottom bevel 0.75mm ; edge mount bevel 0.85mm | rotate 90deg,0deg,0deg | offset 0mm,0mm,-3.5mm
