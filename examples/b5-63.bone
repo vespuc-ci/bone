@@ -1,0 +1,31 @@
+model TopologySamples
+
+# Open wave shell: three vertex rails, with both outer rails locked to the base.
+# Only interior vertices on the middle rail belong to the named ridge subset.
+control bays = 8
+range bays = 4,16
+control ridge_lift = 3mm
+range ridge_lift = 0mm,12mm
+function wave_shell n:scalar span:length depth:length amp:length -> topology = vertices k in n+1: vec(span*k/n,0mm,0mm); vertices k in n+1: vec(span*k/n,1mm+amp*(1-cos(720deg*k/n)),depth/2); vertices k in n+1: vec(span*k/n,0mm,depth); faces k in n: tri(k,n+1+k,k+1); faces k in n: tri(k+1,n+1+k,n+2+k); faces k in n: tri(n+1+k,2*(n+1)+k,n+2+k); faces k in n: tri(n+2+k,2*(n+1)+k,2*(n+1)+k+1); subset ridge k in n-1: index(n+2+k)
+topology wave = wave_shell(bays,120mm,64mm,9mm) | move ridge,0mm,ridge_lift,0mm
+
+# Closed asymmetric polyhedron: an elliptical polygon is capped with a
+# downward fan, and its off-center peak is the only vertex in subset apex.
+control sides = 7
+range sides = 5,12
+control apex_lift = 4mm
+range apex_lift = 0mm,15mm
+function peaked_shell n:scalar -> topology = vertices k in n: vec(54mm*cos(360deg*k/n),0mm,34mm*sin(360deg*k/n)); vertices k in 1: vec(4mm,0mm,-2mm); vertices k in 1: vec(12mm,48mm,7mm); faces k in n-1: tri(n,k,k+1); faces k in 1: tri(n,n-1,0); faces k in n-1: tri(n+1,k+1,k); faces k in 1: tri(n+1,0,n-1); subset apex k in 1: index(n+1)
+topology peak = peaked_shell(sides) | move apex,0mm,apex_lift,0mm
+
+paint base_finish = 0.26,0.28,0.32,0.1,0.45
+paint wave_finish = 0.12,0.38,0.52,0.15,0.35
+paint peak_finish = 0.67,0.25,0.10,0.3,0.4
+paint insert_finish = 0.52,0.48,0.38,0.6,0.3
+volume peaked_operand peak_finish = topology peak
+volume insert insert_finish = box 28mm,12mm,20mm,0mm | offset 0mm,-4mm,0mm
+volume coupled = union peaked_operand,insert
+part rig base_finish = box 480mm,8mm,100mm,0mm
+part wave_sample wave_finish = topology wave | follow rig.end,-210mm,0mm,-32mm
+part peak_sample peak_finish = topology peak | follow rig.end
+part coupled_sample peak_finish = boolean coupled | follow rig.end,144mm,4mm,0mm

@@ -147,6 +147,12 @@ priv fn same_geometry(before: Document, i: u64, after: Document, j: u64) -> bool
     let x = before.parts[i].mesh
     let y = after.parts[j].mesh
     if x.points.len() != y.points.len() || x.indices.len() != y.indices.len() { return false }
+    // A render seam and a physical crack can have identical render corners.
+    if x.topology is .Some(old) {
+        let .Some(fresh) = y.topology else { return false }
+        if old.ids.len() != fresh.ids.len() { return false }
+        for k in 0..old.ids.len() { if old.ids[k] != fresh.ids[k] { return false } }
+    } else if y.topology.is_some() { return false }
     for k in 0..x.points.len() {
         let u = x.points[k]
         let v = y.points[k]

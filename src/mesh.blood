@@ -1,6 +1,9 @@
 namespace bone
 
-priv struct Mesh { points: Vec<Point>, normals: Vec<Point>, indices: Vec<u32>, uv: Vec<UV>, tangents: Vec<Point>, material: u64, charts: Vec<UvChart> = [] }
+// The optional mapping is from render corner to physical vertex in a single
+// mesh. It is not affected by placement, reflection or attribute seams.
+priv struct MeshTopology { ids: Vec<u64>, vertices: u64, components: u64, boundary_edges: u64 }
+priv struct Mesh { points: Vec<Point>, normals: Vec<Point>, indices: Vec<u32>, uv: Vec<UV>, tangents: Vec<Point>, material: u64, charts: Vec<UvChart> = [], topology: Option<MeshTopology> = .None }
 priv const UP: Point = Point { x: 0.0, y: 1.0, z: 0.0 }
 priv const DIV: u64 = 16
 

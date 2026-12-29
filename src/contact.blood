@@ -13,7 +13,7 @@ priv const CONTACT_MAX_TOTAL_TESTS: u64 = 1000000
 priv struct ContactBounds { lo: Point, hi: Point, valid: bool = false }
 
 @derive(Copy)
-priv struct ContactPartInfo { bounds: ContactBounds, closed: bool }
+priv struct ContactPartInfo { bounds: ContactBounds, closed: bool, parity_ambiguous: bool = false }
 
 priv struct ContactTriangle { a: Point, b: Point, c: Point, bounds: ContactBounds }
 
@@ -97,8 +97,9 @@ priv fn feature_contact(parts: Vec<Part>, i: u64, j: u64) -> FeatureEvidence {
     let infos = Vec.filled(parts.len(),ContactPartInfo { bounds:ContactBounds { lo:xyz(0.0,0.0,0.0),hi:xyz(0.0,0.0,0.0) },closed:false })
     for k in [i,j] {
         let part = parts[k]
-        let closed = part.mesh.indices.len()/3 <= FEATURE_FACE_TRIANGLES && contact_closed(part_quality(part))
-        infos[k] = ContactPartInfo { bounds:contact_bounds(part.mesh),closed }
+        let bounds = contact_bounds(part.mesh)
+        infos[k] = if part.mesh.indices.len()/3 <= FEATURE_FACE_TRIANGLES { contact_info(bounds,part_quality(part)) }
+            else { ContactPartInfo { bounds,closed:false } }
     }
     let work = ContactWork { global_left:CONTACT_MAX_PAIR_TESTS,pair_left:0,done:0 }
     let report = contact_pair(parts,infos,i,j,true,mut work)
@@ -165,6 +166,16 @@ priv fn contact_closed(q: PartQuality) -> bool {
     q.triangles >= 4 && q.boundary_edges == 0 && q.non_manifold_edges == 0 &&
         q.winding_mismatches == 0 && q.duplicate_triangles == 0 &&
         q.welded_degenerate_triangles == 0 && q.topology_unchecked_triangles == 0
+}
+
+priv fn contact_info(bounds: ContactBounds, q: PartQuality) -> ContactPartInfo {
+    let parity_ambiguous = if q.physical_topology is .Some(p) {
+        // Distinct components can cancel crossings. With one component,
+        // different physical IDs in one positional class can still do so.
+        // Render copies of one ID have identical positions after placement.
+        p.components != 1 || p.vertices != q.unique_positions
+    } else { false }
+    ContactPartInfo { bounds,closed:contact_closed(q),parity_ambiguous }
 }
 
 priv fn contact_axis_overlap(a: ContactTriangle, b: ContactTriangle, axis: Point) -> Option<f64> {
@@ -427,7 +438,9 @@ priv fn contact_pair(parts: Vec<Part>, infos: Vec<ContactPartInfo>, first: u64, 
             detail:"complete triangle narrow phase found neither contact nor positive volume overlap",repair
         }
     }
-    let a_in_b = if infos[second].closed { contact_any_inside(parts[first].mesh,parts[second].mesh,mut work) } else { 2 }
+    let a_in_b = if infos[second].closed && !infos[second].parity_ambiguous {
+        contact_any_inside(parts[first].mesh,parts[second].mesh,mut work)
+    } else { 2 }
     if a_in_b == 1 {
         let status = "overlap"
         let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
@@ -437,7 +450,9 @@ priv fn contact_pair(parts: Vec<Part>, infos: Vec<ContactPartInfo>, first: u64, 
             detail:"closed-mesh ray containment measured penetration without requiring a surface crossing",repair
         }
     }
-    let b_in_a = if infos[first].closed { contact_any_inside(parts[second].mesh,parts[first].mesh,mut work) } else { 2 }
+    let b_in_a = if infos[first].closed && !infos[first].parity_ambiguous {
+        contact_any_inside(parts[second].mesh,parts[first].mesh,mut work)
+    } else { 2 }
     if b_in_a == 1 {
         let status = "overlap"
         let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
@@ -458,10 +473,15 @@ priv fn contact_pair(parts: Vec<Part>, infos: Vec<ContactPartInfo>, first: u64, 
     }
     let status = "unchecked"
     let repair = contact_repair(status,expected,parts[first].name,parts[second].name,gap)
+    let detail = if infos[first].parity_ambiguous || infos[second].parity_ambiguous {
+        "AABB overlap remains after no measured surface contact; multiple authored components or distinct IDs at welded positions make containment ambiguous"
+    } else {
+        "AABB overlap remains after no measured surface contact; open meshes or the test budget leave containment unknown"
+    }
     ContactPairReport {
         first:parts[first].name.clone(),second:parts[second].name.clone(),status,intent,
         aabb_gap_mm:gap,triangle_tests:work.done,coverage:"partial",
-        detail:"AABB overlap remains after no measured surface contact; open meshes or the test budget leave containment unknown",repair
+        detail:move detail,repair
     }
 }
 
@@ -494,11 +514,13 @@ priv fn contact_report(parts: Vec<Part>, quality: Vec<PartQuality>, expected: st
     let infos: Vec<ContactPartInfo> = []
     let isolated_flags: Vec<bool> = []
     let empty_parts: u64 = 0
+    let authored = false
     for part in parts {
         let bounds = contact_bounds(part.mesh)
         if !bounds.valid { empty_parts += 1 }
-        let closed = contact_closed(quality[infos.len()])
-        infos.push(ContactPartInfo { bounds,closed })
+        let q = quality[infos.len()]
+        if q.physical_topology.is_some() { authored = true }
+        infos.push(contact_info(bounds,q))
         isolated_flags.push(bounds.valid && parts.len() > 1)
     }
     let candidates: u64 = 0
@@ -547,6 +569,9 @@ priv fn contact_report(parts: Vec<Part>, quality: Vec<PartQuality>, expected: st
         "containment uses tolerance-welded closed meshes and ray parity; open or ambiguous cases remain unchecked",
         "bounds: 512 parts, 64 reported pairs, 65536 tests per pair and 1000000 tests total; the requested pair runs first"
     ]
+    if authored {
+        limits[2] = "ray containment requires closure; an authored target also needs one component and distinct positional vertex classes. This does not certify absence of self-intersection. Open or ambiguous cases remain unchecked."
+    }
     if omitted > 0 { limits.push("$omitted AABB-candidate pairs were not examined; use --contact FIRST:SECOND to prioritize a pair") }
     if empty_parts > 0 { limits.push("$empty_parts empty parts have no isolation or contact verdict") }
     ContactReport {

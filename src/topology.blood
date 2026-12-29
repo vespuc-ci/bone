@@ -1,0 +1,419 @@
+namespace bone
+
+// A topology function writes physical positions and oriented triangle IDs.
+// Render layout is chosen only after validating those IDs and their links.
+@derive(Copy)
+priv enum TopologyStageKind { Vertices, Faces, Subset }
+priv struct TopologyStage {
+    kind: TopologyStageKind, name: str, index: str, count: FunctionExpr, args: Vec<FunctionExpr>
+}
+priv struct TopologyFunction {
+    file: str, line: u64, scope: u64, bytes: u64, formals: Vec<FunctionArg>, stages: Vec<TopologyStage>
+}
+priv struct TopologyMove { name: str, delta: Point }
+priv struct Topology { mesh: Mesh, line: u64 }
+
+priv const TOPOLOGY_COORD: f64 = 1000000.0
+priv const TOPOLOGY_MIN_AREA2: f64 = 1.0e-8 // mm^2; matches finish_mesh in metres
+// Fixed work includes storage, validation/link walks and render conversion.
+priv const TOPOLOGY_VERTEX_WORK: u64 = 8
+priv const TOPOLOGY_FACE_WORK: u64 = 64
+priv const TOPOLOGY_SUBSET_WORK: u64 = 8
+
+priv fn topology_error(code: str, line: u64, message: str) -> Invalid {
+    Invalid { code:code.clone(),message:"line $line: $message",detail:.Some(Diagnostic { line }) }
+}
+
+priv fn topology_spend(mut left: u64, each: u64, count: u64, label: str, cap: u64, line: u64) fails { Invalid } {
+    if !function_fits(left,each,count) {
+        fail topology_error("E_TOPOLOGY_BUDGET",line,"topology function $label budget exceeded (maximum $cap)")
+    }
+    left -= each*count
+}
+
+priv fn read_topology_function(head: Vec<str>, body: str, scope: u64, file: str, line: u64) -> TopologyFunction fails { Invalid } {
+    let formals: Vec<FunctionArg> = []
+    let formal_names: Set<str> = Set.new()
+    for i in 2..head.len()-2 {
+        let arg = function_arg(head[i],line)?
+        if !formal_names.insert(arg.name.clone()) { fail problem(line,"duplicate formal '${arg.name}'") }
+        formals.push(move arg)
+    }
+    let stages: Vec<TopologyStage> = []
+    let names: Set<str> = Set.new()
+    let order: u64 = 0
+    for stage in body.split(";") {
+        let (op,rest) = command(stage)
+        let (name,loop_text) = if op == "subset" { command(rest) } else { ("",rest.clone()) }
+        let kind: TopologyStageKind = match op {
+            "vertices" => .Vertices, "faces" => .Faces, "subset" => .Subset,
+            _ => fail problem(line,"expected vertices, faces or subset topology stage"),
+        }
+        if kind is .Vertices {
+            if order != 0 { fail problem(line,"vertices must precede all faces and subsets") }
+        } else if kind is .Faces {
+            if order == 2 { fail problem(line,"faces must precede subsets") }
+            order = 1
+        } else {
+            identifier(name,line)?
+            if !names.insert(name.clone()) { fail problem(line,"duplicate topology subset '$name'") }
+            order = 2
+        }
+        let fields = loop_text.split(":")
+        if fields.len() != 2 { fail problem(line,"expected topology loop as 'index in count: operation(expressions)'") }
+        let (index,tail) = command(fields[0])
+        let (keyword,count) = command(tail)
+        identifier(index,line)?
+        if formal_names.contains(index) { fail problem(line,"topology loop index '$index' shadows a formal") }
+        if keyword != "in" { fail problem(line,"expected 'index in count' in topology loop") }
+        let term = fields[1].trim()
+        let open = function_open(term)
+        let yield_name = match kind { .Vertices => "vec", .Faces => "tri", .Subset => "index" }
+        let arity: u64 = if kind is .Subset { 1 } else { 3 }
+        if open == 0 || term[0..open] != yield_name { fail problem(line,"expected $yield_name in $op stage") }
+        let args = function_actuals(term,open,line)?
+        if args.len() != arity { fail problem(line,"$yield_name expects $arity expressions") }
+        stages.push(TopologyStage { kind,name:move name,index:move index,count:function_expr(count,line)?,args:move args })
+    }
+    TopologyFunction { file:file.clone(),line,scope,bytes:body.len(),formals:move formals,stages:move stages }
+}
+
+priv fn topology_length(e: FunctionExpr, vars: [Binding], lexical: [Binding], line: u64) -> f64 fails { Invalid } {
+    let value = function_value(e,1,vars,lexical,line) catch {
+        err => {
+            if err.code == "E_EXPR" && err.message.ends_with(": result is not finite") {
+                fail topology_error("E_TOPOLOGY_POSITION",line,"non-finite topology position in '${e.text}'")
+            }
+            fail move err
+        },
+    }
+    if !std.f64.is_finite(value.value) {
+        fail topology_error("E_TOPOLOGY_POSITION",line,"non-finite topology position in '${e.text}'")
+    }
+    value.value
+}
+
+priv fn topology_point(args: Vec<FunctionExpr>, vars: [Binding], lexical: [Binding], line: u64) -> Point fails { Invalid } {
+    xyz(topology_length(args[0],vars,lexical,line)?,topology_length(args[1],vars,lexical,line)?,topology_length(args[2],vars,lexical,line)?)
+}
+
+priv fn topology_id(e: FunctionExpr, vars: [Binding], lexical: [Binding], count: u64, line: u64) -> u64 fails { Invalid } {
+    let q = scoped_expression(e.text,vars,lexical,line)?
+    if q.kind != 0 || !std.f64.is_finite(q.value) || q.value < 0.0 || q.value >= count.to_f64() || std.f64.floor(q.value) != q.value {
+        fail topology_error("E_TOPOLOGY_INDEX",line,"'${e.text}' must be an integer scalar vertex ID in 0..${count-1}")
+    }
+    q.value.to_u64()
+}
+
+priv fn topology_moves(clauses: Vec<str>, def: TopologyFunction, vars: [Binding], mut budget: FunctionBudget, line: u64) -> Vec<TopologyMove> fails { Invalid } {
+    let result: Vec<TopologyMove> = []
+    let used: Set<str> = Set.new()
+    for i in 1..clauses.len() {
+        let (op,rest) = command(clauses[i])
+        let args = section_args(rest,line)?
+        if op != "move" || args.len() != 4 { fail problem(line,"expected topology call | move subset,dx,dy,dz") }
+        let name = args[0]
+        if !used.insert(name.clone()) { fail problem(line,"duplicate move for topology subset '$name'") }
+        topology_spend(mut budget.work,def.stages.len(),1,"work",FUNCTION_WORK,line)?
+        let found = for stage in def.stages { if stage.name == name && stage.kind is .Subset { break true } } else { false }
+        if !found { fail problem(line,"unknown topology subset '$name'") }
+        let delta: Vec<FunctionExpr> = [function_expr(args[1],line)?,function_expr(args[2],line)?,function_expr(args[3],line)?]
+        topology_spend(mut budget.work,function_work(delta,vars.len()),1,"work",FUNCTION_WORK,line)?
+        result.push(TopologyMove { name:name.clone(),delta:topology_point(delta,vars,[],line)? })
+    }
+    result
+}
+
+priv fn read_topology(mut functions: SectionFunctions, text: str, vars: Vec<Binding>, line: u64) -> Topology fails { Invalid } {
+    topology_spend(mut functions.budget.work,text.len(),1,"work",FUNCTION_WORK,line)?
+    let clauses = text.split("|")
+    let call = clauses[0].trim()
+    let open = function_open(call)
+    if open == 0 { fail problem(line,"expected topology = function(arguments)") }
+    let name = call[0..open]
+    let .Some(def) = functions.topology.get_view(name) else { fail problem(line,"unknown topology function '$name'; define it before use") }
+    let actuals = function_actuals(call,open,line)?
+    let moves = topology_moves(clauses,def,vars,mut functions.budget,line)?
+    let mesh = run_topology(def,actuals,moves,vars,mut functions.budget,line) catch {
+        Invalid { code,message,detail } => {
+            let d = detail ?? Diagnostic { line }
+            d.line = line
+            d.definition_id = "function:$name"
+            let location = if def.file.is_empty() { "line ${def.line}" } else { "${def.file}:${def.line}" }
+            fail Invalid { code,message:"line $line: topology call '$name' (definition $location): $message",detail:.Some(move d) }
+        },
+    }
+    Topology { mesh:move mesh,line }
+}
+
+priv fn run_topology(def: TopologyFunction, actuals: Vec<FunctionExpr>, moves: Vec<TopologyMove>, vars: [Binding], mut budget: FunctionBudget, line: u64) -> Mesh fails { Invalid } {
+    let formals = def.formals.len()
+    if actuals.len() != formals { fail problem(line,"topology function expects $formals arguments, got ${actuals.len()}") }
+    topology_spend(mut budget.work,def.bytes+function_work(actuals,vars.len()),1,"work",FUNCTION_WORK,line)?
+    topology_spend(mut budget.slots,formals+1+def.stages.len(),1,"temporary slots",FUNCTION_SLOTS,line)?
+    let frame = Vec.with_capacity<Binding>(formals+1)
+    for i in 0..formals {
+        let arg = def.formals[i]
+        let amount = function_value(actuals[i],arg.kind,vars,[],line)?
+        frame.push(Binding { name:arg.name.clone(),amount })
+    }
+    let lexical = vars[0..def.scope]
+    let counts = Vec.with_capacity<u64>(def.stages.len())
+    let vertices: u64 = 0
+    let faces: u64 = 0
+    // This pass reserves all output and per-item work across all stages before
+    // allocating any vertex, face, subset, edge, or render-corner arrays.
+    for stage in def.stages {
+        let e = stage.count
+        topology_spend(mut budget.work,e.text.len()+e.names*(formals+lexical.len()),1,"work",FUNCTION_WORK,line)?
+        let n = function_value(e,0,frame,lexical,line)?.value
+        let limit = if stage.kind is .Faces { FUNCTION_FACES } else { FUNCTION_VERTICES }
+        if !std.f64.is_finite(n) || n < 0.0 || std.f64.floor(n) != n { fail problem(line,"topology count must be a non-negative integer scalar") }
+        if n > limit.to_f64() {
+            let label = match stage.kind { .Vertices => "generated vertices", .Faces => "generated faces", .Subset => "subset size" }
+            fail topology_error("E_TOPOLOGY_BUDGET",line,"topology function $label budget exceeded (maximum $limit)")
+        }
+        let count = n.to_u64()
+        let base = match stage.kind {
+            .Vertices => {
+                topology_spend(mut budget.vertices,1,count,"generated vertices",FUNCTION_VERTICES,line)?
+                vertices += count
+                TOPOLOGY_VERTEX_WORK
+            },
+            .Faces => {
+                topology_spend(mut budget.faces,1,count,"generated faces",FUNCTION_FACES,line)?
+                faces += count
+                TOPOLOGY_FACE_WORK
+            },
+            .Subset => {
+                if count > vertices { fail problem(line,"subset cannot contain more IDs than physical vertices") }
+                TOPOLOGY_SUBSET_WORK
+            },
+        }
+        topology_spend(mut budget.work,base+function_work(stage.args,formals+1+lexical.len()),count,"work",FUNCTION_WORK,line)?
+        counts.push(count)
+    }
+    if vertices < 3 || faces == 0 { fail problem(line,"topology needs at least three vertices and one face") }
+
+    let points = Vec.with_capacity<Point>(vertices)
+    let corners = Vec.with_capacity<u64>(3*faces)
+    let subsets: Map<str,Vec<u64>> = Map.new()
+    frame.push(Binding { name:"",amount:Qty { value:0.0,kind:0 } })
+    for j in 0..def.stages.len() {
+        let stage = def.stages[j]
+        frame[formals].name = stage.index.clone()
+        let members: Vec<u64> = []
+        let seen: Set<u64> = Set.new()
+        for k in 0..counts[j] {
+            frame[formals].amount.value = k.to_f64()
+            if stage.kind is .Vertices {
+                points.push(topology_point(stage.args,frame,lexical,line)?)
+            } else if stage.kind is .Faces {
+                for e in stage.args { corners.push(topology_id(e,frame,lexical,vertices,line)?) }
+            } else {
+                let id = topology_id(stage.args[0],frame,lexical,vertices,line)?
+                if !seen.insert(id) { fail problem(line,"duplicate vertex ID $id in topology subset '${stage.name}'") }
+                members.push(id)
+            }
+        }
+        if stage.kind is .Subset { subsets.insert(stage.name.clone(),move members) }
+    }
+    for edit in moves {
+        let ids = subsets.get_view(edit.name) ?? fail problem(line,"unknown topology subset '${edit.name}'")
+        for id in ids.view_of() { points[id] = add(points[id],edit.delta) }
+    }
+    let physical = validate_topology(points,corners,line)?
+    render_topology(points,move corners,move physical)
+}
+
+@derive(Copy, Eq, Hash)
+priv struct TopologyEdge { lo: u64, hi: u64 }
+@derive(Copy)
+priv struct TopologyEdgeUse { first: u64, second: u64 }
+@derive(Copy, Eq, Hash)
+priv struct TopologyFace { lo: u64, mid: u64, hi: u64 }
+
+priv fn topology_next(i: u64) -> u64 { if i%3 == 2 { i-2 } else { i+1 } }
+priv fn topology_prev(i: u64) -> u64 { if i%3 == 0 { i+2 } else { i-1 } }
+
+priv fn topology_small_cross(u: Point, v: Point) -> bool {
+    let area2 = length(cross(u,v))
+    if area2 < TOPOLOGY_MIN_AREA2 { return true }
+    // Bound cancellation by the magnitudes of the two products in each
+    // determinant. Allow eight f64 epsilons for edge subtraction, products,
+    // and their difference. An absolute area floor alone misses large slivers.
+    let p = xyz(
+        std.f64.abs(u.y*v.z)+std.f64.abs(u.z*v.y),
+        std.f64.abs(u.z*v.x)+std.f64.abs(u.x*v.z),
+        std.f64.abs(u.x*v.y)+std.f64.abs(u.y*v.x)
+    )
+    area2 <= 1.7763568394002505e-15*length(p)
+}
+
+priv fn topology_collapsed(a: Point, b: Point, c: Point) -> bool {
+    let ab = sub(b,a)
+    let ac = sub(c,a)
+    let bc = sub(c,b)
+    // Check each origin so changing the first corner cannot turn a sliver
+    // into a face. Edge signs do not affect either magnitude in this test.
+    topology_small_cross(ab,ac) || topology_small_cross(ab,bc) || topology_small_cross(ac,bc)
+}
+
+priv fn validate_topology(points: Vec<Point>, corners: Vec<u64>, line: u64) -> MeshTopology fails { Invalid } {
+    for p in points {
+        if !std.f64.is_finite(p.x) || !std.f64.is_finite(p.y) || !std.f64.is_finite(p.z) {
+            fail topology_error("E_TOPOLOGY_POSITION",line,"non-finite topology position after displacement")
+        }
+        if std.f64.abs(p.x) > TOPOLOGY_COORD || std.f64.abs(p.y) > TOPOLOGY_COORD || std.f64.abs(p.z) > TOPOLOGY_COORD {
+            fail topology_error("E_TOPOLOGY_POSITION",line,"topology position exceeds ±$TOPOLOGY_COORD mm")
+        }
+    }
+    let end = corners.len()
+    let faces: Set<TopologyFace> = Set.new()
+    for f in 0..end/3 {
+        let a = corners[3*f]
+        let b = corners[3*f+1]
+        let c = corners[3*f+2]
+        if a >= points.len() || b >= points.len() || c >= points.len() {
+            fail topology_error("E_TOPOLOGY_INDEX",line,"face $f references a missing vertex")
+        }
+        if a == b || b == c || c == a || topology_collapsed(points[a],points[b],points[c]) {
+            fail topology_error("E_TOPOLOGY_FACE",line,"collapsed topology face $f ($a,$b,$c)")
+        }
+        let lo = std.num.min(a,std.num.min(b,c))
+        let hi = std.num.max(a,std.num.max(b,c))
+        if !faces.insert(TopologyFace { lo,mid:a+b+c-lo-hi,hi }) {
+            fail topology_error("E_TOPOLOGY_FACE",line,"duplicate topology face $f ($a,$b,$c)")
+        }
+    }
+    let edges: Map<TopologyEdge,TopologyEdgeUse> = Map.new()
+    let twin: Vec<u64> = Vec.filled(end,end)
+    let first: Vec<u64> = Vec.filled(points.len(),end)
+    let degree: Vec<u64> = Vec.filled(points.len(),0)
+    let boundary_edges: u64 = 0
+    let conflict: Option<TopologyEdge> = .None
+    for h in 0..end {
+        let a = corners[h]
+        let b = corners[topology_next(h)]
+        first[a] = h
+        degree[a] += 1
+        let key = TopologyEdge { lo:std.num.min(a,b),hi:std.num.max(a,b) }
+        if edges.get_cloned(key) is .Some(use) {
+            if use.second != end {
+                fail topology_error("E_TOPOLOGY_NON_MANIFOLD",line,"topology edge ${key.lo},${key.hi} has more than two faces")
+            }
+            if corners[use.first] == a && conflict.is_none() { conflict = .Some(key) }
+            twin[h] = use.first
+            twin[use.first] = h
+            edges.insert(key,TopologyEdgeUse { first:use.first,second:h })
+            boundary_edges -= 1
+        } else {
+            edges.insert(key,TopologyEdgeUse { first:h,second:end })
+            boundary_edges += 1
+        }
+    }
+    // Do not mistake the second face of a three-use edge for a winding error.
+    if conflict is .Some(edge) {
+        fail topology_error("E_TOPOLOGY_WINDING",line,"two faces traverse shared topology edge ${edge.lo},${edge.hi} in the same direction")
+    }
+    // Around each vertex, following next(twin(h)) must visit exactly one
+    // cycle (interior) or one chain (boundary). Start chains at their open end.
+    for h in 0..end { if twin[topology_prev(h)] == end { first[corners[h]] = h } }
+    for v in 0..points.len() {
+        if degree[v] == 0 { fail topology_error("E_TOPOLOGY_INDEX",line,"unused physical vertex $v") }
+        let start = first[v]
+        let h = start
+        let visits: u64 = 0
+        while visits < degree[v] {
+            visits += 1
+            h = if twin[h] == end { end } else { topology_next(twin[h]) }
+            if h == end || h == start { break }
+        }
+        if visits != degree[v] || (h != end && h != start) {
+            fail topology_error("E_TOPOLOGY_NON_MANIFOLD",line,"topology vertex $v has disconnected face fans")
+        }
+    }
+    let face_count = end/3
+    let seen: Vec<bool> = Vec.filled(face_count,false)
+    let stack = Vec.with_capacity<u64>(face_count)
+    let components: u64 = 0
+    for f in 0..face_count {
+        if seen[f] { continue }
+        components += 1
+        seen[f] = true
+        stack.push(f)
+        while !stack.is_empty() {
+            let current = stack.pop() ?? f
+            for h in 3*current..3*current+3 {
+                let adjacent = twin[h]/3
+                if adjacent == face_count || seen[adjacent] { continue }
+                seen[adjacent] = true
+                stack.push(adjacent)
+            }
+        }
+    }
+    MeshTopology { ids:[],vertices:points.len(),components,boundary_edges }
+}
+
+// Each face gets flat normals and its own metric UV chart. A physical edge
+// across two faces still has the same two IDs despite split attribute corners.
+priv fn render_topology(points: Vec<Point>, move corners: Vec<u64>, move physical: MeshTopology) -> Mesh {
+    let n = corners.len()
+    let m = Mesh { points:Vec.with_capacity<Point>(n),normals:Vec.with_capacity<Point>(n),indices:Vec.with_capacity<u32>(n),
+        uv:Vec.with_capacity<UV>(n),tangents:Vec.with_capacity<Point>(n),material:0 }
+    for f in 0..n/3 {
+        let k = 3*f
+        let a = points[corners[k]]
+        let b = points[corners[k+1]]
+        let c = points[corners[k+2]]
+        let ab = sub(b,a)
+        let ac = sub(c,a)
+        let u = unit(ab)
+        let normal = cross(ab,ac)
+        let norm = unit(normal)
+        vertex(mut m,a,norm,UV { u:0.0,v:0.0,sign:1.0 },u)
+        vertex(mut m,b,norm,UV { u:length(ab)/UV_SCALE,v:0.0,sign:1.0 },u)
+        vertex(mut m,c,norm,UV { u:dot(ac,u)/UV_SCALE,v:length(normal)/length(ab)/UV_SCALE,sign:1.0 },u)
+        triangle(mut m,k,k+1,k+2)
+    }
+    m.charts.push(UvChart { surface:"topology_faces",first_index:0,index_count:n,scale:"exact",
+        u_mm_per_uv:.Some(UV_SCALE),v_mm_per_uv:.Some(UV_SCALE) })
+    physical.ids = move corners
+    m.topology = .Some(move physical)
+    m
+}
+
+priv fn topology_shape(t: Topology, mat: u64, line: u64) -> Shape fails { Invalid } {
+    if t.line >= line { fail problem(line,"declare topology before use") }
+    let m = t.mesh.clone()
+    m.material = mat
+    let open_sheet = if m.topology is .Some(info) { info.boundary_edges != 0 } else { false }
+    let origin = xyz(0.0,0.0,0.0)
+    Shape { mesh:move m,start:origin,end:origin,open_sheet }
+}
+
+// The current solid adapter welds render positions. Admit only inputs for
+// which its tolerance cannot accidentally weld two different physical IDs.
+priv fn topology_solid(shape: Shape, source: str) -> BooleanSolid fails { Invalid } {
+    let .Some(info) = shape.mesh.topology else { fail boolean_error("E_SOLID_INPUT","expected a validated topology mesh") }
+    if info.boundary_edges != 0 { fail boolean_error("E_SOLID_OPEN","topology has boundary edges; an open sheet cannot be a volume") }
+    if info.components != 1 { fail boolean_error("E_SOLID_CONVEX","topology volume requires a single convex shell") }
+    if shape.mesh.indices.len()/3 > BOOL_INPUT { fail boolean_error("E_SOLID_LIMIT","solid input exceeds 4096 triangles") }
+    let weld = BooleanWeld {}
+    let seen: Vec<bool> = Vec.filled(info.vertices,false)
+    // Same first-occurrence order as the adapter; seams repeat identical
+    // positions, but a new physical ID must always add a new welded point.
+    for index in shape.mesh.indices {
+        let i = index.to_u64()
+        let id = info.ids[i]
+        if seen[id] { continue }
+        seen[id] = true
+        let p = shape.mesh.points[i]
+        if !boolean_finite(p) { fail boolean_error("E_SOLID_RANGE","solid positions must be finite within ±10000 mm") }
+        let next = weld.points.len()
+        if boolean_weld(mut weld,p) != next {
+            fail boolean_error("E_SOLID_INPUT","solid tolerance would merge distinct physical topology vertices")
+        }
+    }
+    boolean_from_mesh(shape.mesh,source,shape.start,shape.end)?
+}
