@@ -1,0 +1,153 @@
+model Meridian
+
+# ---------------------------------------------------------------------------
+# A mid-century desk fan. Dimensions in mm, Y up, positive Z faces the viewer.
+# stemHeight lifts the yoke and the whole head; tilt nods the head about the
+# trunnion axis at the pivot. The base, stem and yoke stay fixed.
+# ---------------------------------------------------------------------------
+param stemHeight = 190mm
+range stemHeight = 160mm, 220mm
+param tilt = 0deg
+range tilt = -20deg, 20deg
+
+param baseTop = 39mm
+param pivotZ = -12mm
+param pivotY = baseTop + stemHeight
+
+# Head plan, measured in head-local coordinates from the trunnion pivot.
+param guardR = 132mm
+param ringK = guardR * 0.5523
+param frontZ = 86mm
+param backZ = 16mm
+param bladeZ = 52mm
+param bladeLen = 90mm
+param bladePitch = 31deg
+param bladeTwist = 26deg
+param frontStart = 28mm
+param frontEnd = guardR + 0.5mm
+param frontLen = frontEnd - frontStart
+param backStart = 26mm
+param backLen = frontEnd - backStart
+
+paint cream = 0.92, 0.84, 0.66, 0.04, 0.28
+paint sage = 0.14, 0.23, 0.18, 0.10, 0.32
+paint chrome = 0.76, 0.80, 0.84, 0.95, 0.17
+paint brass = 0.85, 0.52, 0.19, 0.94, 0.23
+paint rubber = 0.018, 0.020, 0.022, 0, 0.78
+paint iron = 0.035, 0.040, 0.043, 0.12, 0.42
+paint blade = 0.025, 0.048, 0.047, 0.32, 0.27
+
+anchor pivot = 0mm, pivotY, pivotZ
+
+# ---------------------------------------------------------------------------
+# Base: inset rubber pad, soft-edged sage enamel body, brass reveal, cream top.
+# ---------------------------------------------------------------------------
+part foot rubber = plate 200mm, 6mm, 144mm, 60mm, 1.5mm, 2.5mm
+part base sage = plate 220mm, 24mm, 160mm, 68mm, 6mm, 8mm | at foot.end
+part baseBand brass = plate 206mm, 3mm, 150mm, 62mm, 1mm, 1mm | at base.end
+part baseTopPlate cream = plate 192mm, 6mm, 136mm, 56mm, 1.5mm, 2.5mm | at baseBand.end
+
+# Raised maker's badge at the front left.
+part badge brass = plate 44mm, 2.6mm, 24mm, 8mm, 0.8mm, 1.2mm | at -60mm, baseTop, 40mm
+part badgeInset cream = plate 36mm, 1.2mm, 16mm, 5mm, 0.4mm, 0.6mm | at badge.end
+part badgeBarA brass = plate 20mm, 0.8mm, 1.8mm, 0.7mm, 0.3mm, 0.3mm | at -60mm, badgeInset.end.y, 36mm
+part badgeBarB brass = plate 14mm, 0.8mm, 1.8mm, 0.7mm, 0.3mm, 0.3mm | at -60mm, badgeInset.end.y, 40mm
+part badgeBarC brass = plate 18mm, 0.8mm, 1.8mm, 0.7mm, 0.3mm, 0.3mm | at -60mm, badgeInset.end.y, 44mm
+
+# Speed control at the front right: brass bezel, iron skirt, soft cream knob,
+# brass pointer and centre dot, with three brass settings ticks on the top.
+part knobBezel brass = cylinder 16.5mm, 4mm, 1.4mm | at 60mm, baseTop, 42mm
+part knobSkirt iron = cylinder 13.5mm, 2mm, 0.7mm | at 60mm, knobBezel.end.y, 42mm
+part knob cream = cylinder 12mm, 10mm, 3.5mm | at 60mm, knobSkirt.end.y, 42mm
+part knobPointer brass = plate 2.4mm, 0.8mm, 11mm, 1mm, 0.25mm, 0.25mm | at 60mm, knob.end.y, 47.5mm
+part knobDot brass = cylinder 3.6mm, 1.8mm, 0.8mm | at 60mm, knob.end.y, 42mm
+part knobTickA brass = plate 2mm, 0.8mm, 7mm, 0.8mm, 0.2mm, 0.2mm | at 60mm, baseTop, 64mm
+part knobTickB brass = plate 2mm, 0.8mm, 7mm, 0.8mm, 0.2mm, 0.2mm | at 44.4mm, baseTop, 57.6mm | rotate 0deg, -45deg, 0deg
+part knobTickC brass = plate 2mm, 0.8mm, 7mm, 0.8mm, 0.2mm, 0.2mm | at 75.6mm, baseTop, 57.6mm | rotate 0deg, 45deg, 0deg
+
+# ---------------------------------------------------------------------------
+# Stem: brass foot collar, cream column, brass band, flared brass socket and
+# a rounded yoke saddle carrying the two arms.
+# ---------------------------------------------------------------------------
+part stemCollar brass = cylinder 12mm, 7mm, 2mm | at 0mm, baseTop, pivotZ
+part stem cream = cylinder 7.5mm, stemHeight - 70mm, 2mm | at 0mm, baseTop + 4mm, pivotZ
+part stemBand brass = cylinder 8.8mm, 5mm, 1.2mm | at 0mm, baseTop + stemHeight * 0.55, pivotZ
+part stemSocket brass = cone 9mm, 14mm, 14mm | at 0mm, pivotY - 66mm, pivotZ
+part yokeSaddle cream = plate 104mm, 14mm, 38mm, 14mm, 4mm, 4mm | at 0mm, pivotY - 52mm, pivotZ
+part yokeArm cream = plate 8mm, 74mm, 36mm, 3.6mm, 3mm, 3mm | at 44mm, pivotY - 50mm, pivotZ | mirror x
+
+# ---------------------------------------------------------------------------
+# Head datum. Every rotating head part follows this small hidden cylinder.
+# ---------------------------------------------------------------------------
+part headFrame iron = cylinder 4mm, 2mm, 0.6mm | at pivot | rotate tilt, 0deg, 0deg
+
+# Side trunnions and knurled brass thumb nuts, seated on the yoke arms.
+part pivotBoss chrome = cylinder 9mm, 18mm, 3mm | follow headFrame.start, 30mm, 0mm, 0mm | rotate 0deg, 0deg, -90deg | mirror x
+part thumbNut brass = cylinder 11mm, 9mm, 2.5mm | follow headFrame.start, 48mm, 0mm, 0mm | rotate 0deg, 0deg, -90deg | mirror x
+part thumbRidge brass = cylinder 11.7mm, 1.2mm, 0.4mm | follow headFrame.start, 49.2mm, 0mm, 0mm | rotate 0deg, 0deg, -90deg | linear 5, 1.5mm, 0mm, 0mm | mirror x
+part thumbCap chrome = cylinder 4.5mm, 4mm, 1.5mm | follow headFrame.start, 57mm, 0mm, 0mm | rotate 0deg, 0deg, -90deg | mirror x
+
+# ---------------------------------------------------------------------------
+# Motor housing: a smooth bullet loft, widest at the trunnion pivot.
+# Local +Y is turned onto the head +Z axis by rotate 90 about X.
+# It spans head z -78 .. +26, so its broadest section sits at the pivot.
+# ---------------------------------------------------------------------------
+part housing cream = loft 5mm:0mm, 14mm:4mm, 21mm:10mm, 27mm:18mm, 32.5mm:30mm, 35.5mm:46mm, 37mm:60mm, 37.5mm:72mm, 37.5mm:80mm, 36.3mm:88mm, 33mm:94mm, 27mm:99mm, 20mm:102mm, 13mm:104mm | follow headFrame.start, 0mm, 0mm, -78mm | rotate 90deg, 0deg, 0deg
+part tailCap brass = cylinder 9mm, 4mm, 1.5mm | follow headFrame.start, 0mm, 0mm, -82mm | rotate 90deg, 0deg, 0deg
+part shaftCollar brass = cylinder 14.5mm, 9mm, 2.5mm | follow headFrame.start, 0mm, 0mm, 25mm | rotate 90deg, 0deg, 0deg
+
+# Rotor hub, brass front flange and turned brass spinner.
+part hub chrome = cylinder 20.5mm, 32mm, 4mm | follow headFrame.start, 0mm, 0mm, 34mm | rotate 90deg, 0deg, 0deg
+part hubFlange brass = cylinder 22mm, 4mm, 1.5mm | follow headFrame.start, 0mm, 0mm, 64mm | rotate 90deg, 0deg, 0deg
+part spinner brass = loft 13.5mm:0mm, 14.5mm:2.5mm, 13mm:6mm, 10mm:9mm, 6.5mm:11mm, 3mm:12.5mm, 1.2mm:13.5mm | follow headFrame.start, 0mm, 0mm, 67mm | rotate 90deg, 0deg, 0deg
+
+# Four broad blades: 38 mm wide, 90 mm long, 5.5 mm thick, pitched 31 deg
+# about the radial axis and twisted 26 deg along the span.
+part bladeA blade = form 38mm, bladeLen, 5.5mm, 2.2mm, 1.02, 0deg, bladeTwist | follow headFrame.start, 20mm * sin(45deg), 20mm * cos(45deg), bladeZ | rotate 0deg, bladePitch, -45deg
+part bladeB blade = form 38mm, bladeLen, 5.5mm, 2.2mm, 1.02, 0deg, bladeTwist | follow headFrame.start, 20mm * sin(135deg), 20mm * cos(135deg), bladeZ | rotate 0deg, bladePitch, -135deg
+part bladeC blade = form 38mm, bladeLen, 5.5mm, 2.2mm, 1.02, 0deg, bladeTwist | follow headFrame.start, 20mm * sin(225deg), 20mm * cos(225deg), bladeZ | rotate 0deg, bladePitch, -225deg
+part bladeD blade = form 38mm, bladeLen, 5.5mm, 2.2mm, 1.02, 0deg, bladeTwist | follow headFrame.start, 20mm * sin(315deg), 20mm * cos(315deg), bladeZ | rotate 0deg, bladePitch, -315deg
+
+# Brass root clamps over the blade roots.
+part bladeRootA brass = cylinder 6.5mm, 14mm, 2.5mm | follow headFrame.start, 18mm * sin(45deg), 18mm * cos(45deg), bladeZ | rotate 0deg, 0deg, -45deg
+part bladeRootB brass = cylinder 6.5mm, 14mm, 2.5mm | follow headFrame.start, 18mm * sin(135deg), 18mm * cos(135deg), bladeZ | rotate 0deg, 0deg, -135deg
+part bladeRootC brass = cylinder 6.5mm, 14mm, 2.5mm | follow headFrame.start, 18mm * sin(225deg), 18mm * cos(225deg), bladeZ | rotate 0deg, 0deg, -225deg
+part bladeRootD brass = cylinder 6.5mm, 14mm, 2.5mm | follow headFrame.start, 18mm * sin(315deg), 18mm * cos(315deg), bladeZ | rotate 0deg, 0deg, -315deg
+
+# ---------------------------------------------------------------------------
+# Guard rings. Each sweep begins at the local origin, so follow binds that
+# start point to the matching point on the ring circumference.
+# ---------------------------------------------------------------------------
+part frontRingA chrome = sweep 2.6mm, (0mm, 0mm, 0mm), (ringK, 0mm, 0mm), (guardR, ringK - guardR, 0mm), (guardR, -guardR, 0mm) | follow headFrame.start, 0mm, guardR, frontZ
+part frontRingB chrome = sweep 2.6mm, (0mm, 0mm, 0mm), (0mm, -ringK, 0mm), (ringK - guardR, -guardR, 0mm), (-guardR, -guardR, 0mm) | follow headFrame.start, guardR, 0mm, frontZ
+part frontRingC chrome = sweep 2.6mm, (0mm, 0mm, 0mm), (-ringK, 0mm, 0mm), (-guardR, guardR - ringK, 0mm), (-guardR, guardR, 0mm) | follow headFrame.start, 0mm, -guardR, frontZ
+part frontRingD chrome = sweep 2.6mm, (0mm, 0mm, 0mm), (0mm, ringK, 0mm), (guardR - ringK, guardR, 0mm), (guardR, guardR, 0mm) | follow headFrame.start, -guardR, 0mm, frontZ
+
+part backRingA chrome = sweep 2.2mm, (0mm, 0mm, 0mm), (ringK, 0mm, 0mm), (guardR, ringK - guardR, 0mm), (guardR, -guardR, 0mm) | follow headFrame.start, 0mm, guardR, backZ
+part backRingB chrome = sweep 2.2mm, (0mm, 0mm, 0mm), (0mm, -ringK, 0mm), (ringK - guardR, -guardR, 0mm), (-guardR, -guardR, 0mm) | follow headFrame.start, guardR, 0mm, backZ
+part backRingC chrome = sweep 2.2mm, (0mm, 0mm, 0mm), (-ringK, 0mm, 0mm), (-guardR, guardR - ringK, 0mm), (-guardR, guardR, 0mm) | follow headFrame.start, 0mm, -guardR, backZ
+part backRingD chrome = sweep 2.2mm, (0mm, 0mm, 0mm), (0mm, ringK, 0mm), (guardR - ringK, guardR, 0mm), (guardR, guardR, 0mm) | follow headFrame.start, -guardR, 0mm, backZ
+
+# Radial wiring. Each of the sixteen roots is one front wire running from the
+# badge disk out to the front ring; its member is the matching rear wire that
+# starts inside the motor housing and runs out to the back ring.
+component spoke = cylinder 1.1mm, frontLen, 0.45mm
+member rear chrome = cylinder 1.1mm, backLen, 0.45mm | at 0mm, -2mm, -70mm
+
+part wire chrome = spoke | follow headFrame.start, 0mm, 0mm, frontZ | arc 16, frontStart
+
+# Six axial spacers join the back ring to the front ring.
+part spacerA chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(30deg), guardR * cos(30deg), backZ | rotate 90deg, 0deg, 0deg
+part spacerB chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(90deg), guardR * cos(90deg), backZ | rotate 90deg, 0deg, 0deg
+part spacerC chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(150deg), guardR * cos(150deg), backZ | rotate 90deg, 0deg, 0deg
+part spacerD chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(210deg), guardR * cos(210deg), backZ | rotate 90deg, 0deg, 0deg
+part spacerE chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(270deg), guardR * cos(270deg), backZ | rotate 90deg, 0deg, 0deg
+part spacerF chrome = cylinder 2.7mm, frontZ - backZ, 1mm | follow headFrame.start, guardR * sin(330deg), guardR * cos(330deg), backZ | rotate 90deg, 0deg, 0deg
+
+# Central front badge disk: brass body, cream enamel face, raised brass bars
+# and a brass boss, with the front wires terminating inside its rim.
+part badgeDisk brass = cylinder 30mm, 7mm, 2.5mm | follow headFrame.start, 0mm, 0mm, 82.5mm | rotate 90deg, 0deg, 0deg
+part badgeFace cream = cylinder 22.5mm, 1.6mm, 0.7mm | follow headFrame.start, 0mm, 0mm, 89.5mm | rotate 90deg, 0deg, 0deg
+part badgeBarHeadA brass = plate 17mm, 1mm, 1.4mm, 0.5mm, 0.3mm, 0.3mm | follow headFrame.start, 0mm, 3.6mm, 90.4mm | rotate 90deg, 0deg, 0deg
+part badgeBarHeadB brass = plate 13mm, 1mm, 1.4mm, 0.5mm, 0.3mm, 0.3mm | follow headFrame.start, 0mm, -3.6mm, 90.4mm | rotate 90deg, 0deg, 0deg
+part badgeEmblem brass = cylinder 4mm, 1.4mm, 0.6mm | follow headFrame.start, 0mm, 0mm, 91.1mm | rotate 90deg, 0deg, 0deg
