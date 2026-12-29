@@ -1,0 +1,11 @@
+model ScallopedKnob
+import = b5-62-sections.bone
+control radius = 20mm
+control depth = 2mm
+control lobes = 6
+range radius = 15mm,30mm
+range depth = 0mm,4mm
+range lobes = 3,8
+section rim = scallop(radius,depth,lobes)
+paint finish = 0.68,0.38,0.12,0.84,0.3
+part knob finish = extrude rim,12mm

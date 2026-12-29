@@ -127,6 +127,21 @@ Pins and tape use column and row fractions of the deformed grid, not distances. 
 - **[Curtain](examples/curtain.bone):** Set `control:accessory` to `1` for the clasp. Change `param:cloth` to `360cm` at the same `200cm` span. The clasp follows the crest while the rail stays put.
 - **[Fairing](examples/fairing.bone):** Change `control:rake` or `control:roll` to bend or twist the cowl. The edging and four fasteners follow it. Change `control:seed` to vary the paired cheek dents.
 
+## Reuse a source-only section module
+
+Use the same computed section in the [panel](examples/b5-62-panel.bone) and the [swept rail](examples/b5-62-rail.bone). Both import [sections](examples/b5-62-sections.bone); the [knob](examples/b5-62-knob.bone) uses a second helper defined in that same `.bone` file. No engine patch or network access is needed.
+
+```sh
+./out/csbone rules import function section extrude sweep
+./out/csbone check examples/b5-62-panel.bone A
+./out/csbone check examples/b5-62-rail.bone A
+./out/csbone check examples/b5-62-knob.bone A
+```
+
+Package the consumer and all imported `.bone` files together with their relative paths intact. Imports resolve relative to the including file, within the consumer's project directory; absolute paths, `..`, cycles and missing files are rejected. Libraries are loaded depth-first once per normalized path. Their definitions share a unique-name space with the consumer: duplicate names are errors. Definitions must precede use. Imported functions see their own formals and locals, not consumer parameters, and may call functions from their own file or explicitly imported dependencies that precede the call. A sibling imported only by the consumer is not an implicit dependency. Pass dimensions as arguments. Component libraries retain their existing declaration-time behavior.
+
+At most 32 distinct library files and 65,536 imported file bytes may be loaded. The sum of normalized import-path byte lengths is limited to 65,536, including repeated import statements. Function work, vertex, slot and depth limits apply cumulatively per document; see `rules function`. Inspect after changing any dependency: the project revision includes the imported paths and contents. A cached export uses the same dependency snapshot for its geometry key. Edits to a new directory require identical dependencies there, and never modify the original module. The GLB is self-contained output, not editable source; distribute the `.bone` files separately when recipients need to regenerate it.
+
 ## Choose your next step
 
 - **Write a model:** `./out/csbone rules cylinder rotate` returns the syntax and prerequisites for those operations.

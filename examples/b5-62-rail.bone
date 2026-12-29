@@ -1,0 +1,12 @@
+model WaveRail
+import = b5-62-sections.bone
+control width = 120mm
+control amplitude = 5mm
+control waves = 6
+range width = 80mm,160mm
+range amplitude = 1mm,8mm
+range waves = 3,8
+section flute = wave(width,3mm,amplitude,waves)
+path bend = (0mm,0mm,0mm), spline (0mm,50mm,0mm) (0mm,90mm,40mm) (0mm,140mm,40mm)
+paint finish = 0.72,0.36,0.13,0.5,0.3
+part rail finish = sweep flute,bend
