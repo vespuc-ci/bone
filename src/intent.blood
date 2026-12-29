@@ -1,0 +1,917 @@
+namespace bone
+
+@derive(std.Json)
+priv struct IntentRequest {
+    mode: str, style: str, revision: str,
+    targets: Vec<str> = [], followers: Vec<str> = [], protect: Vec<str> = [],
+    add: Vec<str> = [], remove: Vec<str> = [], exclude: Vec<str> = []
+}
+
+priv struct IntentCandidate { source_path: str, text: str, style: str, destination: str, next: str }
+
+@derive(std.Json)
+priv struct IntentRow {
+    id: str, frame: Frame, end_mm: Vec<f64> = [],
+    @std.Json(omit_empty) source: Option<SourceSpan> = .None,
+    @std.Json(omit_empty) member_source: Option<SourceSpan> = .None,
+    @std.Json(omit_empty) regions: Vec<str> = [],
+    @std.Json(omit_empty) bounds_mm: Vec<Point> = [], triangles: u64 = 0,
+    geometry: str = "", shading: str = "", material: str = ""
+}
+
+@derive(std.Json)
+priv struct IntentShape {
+    bounds_mm: Vec<Point> = [], area_mm2: f64 = 0.0,
+    first: Point = xyz(0.0,0.0,0.0), second: Point = xyz(0.0,0.0,0.0)
+}
+
+priv struct IntentSnapshot {
+    rows: Map<str,IntentRow> = Map.new(), shape: IntentShape = IntentShape {}
+    ambiguous: Set<str> = Set.new()
+    region_indices: Map<str,Vec<u32>> = Map.new()
+}
+
+@derive(std.Json)
+priv struct IntentReport {
+    schema_version: u64 = 1, mode: str, style: str, source_revision: str, revision: str,
+    bytes_written: u64, before: Vec<IntentRow>, after: Vec<IntentRow>,
+    changed: Vec<str>, added: Vec<str>, removed: Vec<str>, protected: Vec<str>, excluded: Vec<str>,
+    before_shape: IntentShape, after_shape: IntentShape, physical_change: bool
+    @std.Json(omit_empty) witness: Option<IntentWitness> = .None
+}
+
+@derive(std.Json)
+priv struct IntentInventory { schema_version: u64 = 1, style: str, revision: str, identities: Vec<IntentRow> }
+
+priv struct IntentSurface { signature: str, repeat_mm: Option<f64> = .None }
+
+priv fn intent_conflict(code: str, location: (str,str), message: str) -> Invalid {
+    Invalid { code:code.clone(),message:message.clone(),detail:.Some(Diagnostic { line:0,definition_id:location.0.clone(),channel:location.1.clone() }) }
+}
+
+priv fn intent_request(json: str) -> IntentRequest fails { Invalid } {
+    let bad = Invalid { code:"E_INTENT",message:"expected one JSON request with mode, style, revision and optional identity lists" }
+    let doc = std.json.Doc.parse(json) ?? fail bad.clone()
+    let root = doc.root()
+    if !root.is_object() { fail move bad }
+    let keys: Vec<str> = ["mode","style","revision","targets","followers","protect","add","remove","exclude"]
+    let seen: Set<str> = Set.new()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        if !keys.contains(key) || !seen.insert(key.clone()) {
+            fail intent_conflict("E_INTENT",(key.clone(),"request"),"unknown or duplicate intent field '$key'")
+        }
+    }
+    std.json.decode<IntentRequest>(json) ?? fail move bad
+}
+
+priv fn intent_materials(doc: Document, path: str) -> Vec<IntentSurface> needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let parent = std.path.parent(path) ?? ""
+    let root = if parent.is_empty() { "." } else { parent.clone() }
+    let by_path: Map<str,IntentSurface> = Map.new()
+    let by_paint: Map<str,IntentSurface> = Map.new()
+    let total: u64 = 0
+    for link in doc.links {
+        if link.path.ends_with(".fiber") {
+            fail link_error(link,"E_INTENT_SURFACE","guarded apply needs a finished manifest.json to verify the effective surface without a bake","path")
+        }
+        if !by_path.contains(link.path) {
+            let maps = read_maps(root,link.path,"") catch {
+                Invalid { code,message,.. } => fail link_error(link,code,message,"path"),
+            }
+            total += maps.color.len()+maps.normal.len()+maps.orm.len()
+            if total > 134217728 { fail link_error(link,"E_MAP_LIMIT","reduce texture sizes to fit 128 MiB","pixels") }
+            let parts = std.hash.Blake3.new()
+            for s in [maps.color.view_of(),maps.normal.view_of(),maps.orm.view_of()] {
+                parts.update(std.hash.blake3(s))
+            }
+            parts.update("${maps.repeat_mm}:${maps.transmission}:${maps.ior}:${maps.grain_v}")
+            by_path.insert(link.path.clone(),IntentSurface { signature:std.enc.hex_32(parts.finish()),repeat_mm:.Some(maps.repeat_mm) })
+        }
+        by_paint.insert(link.name.clone(),by_path.get(link.path) ?? fail link_error(link,"E_INTENT_SURFACE","could not resolve surface","path"))
+    }
+    let material: Vec<IntentSurface> = []
+    for paint in doc.paints {
+        if by_paint.get_view(paint.name) is .Some(s) {
+            material.push(IntentSurface { signature:revision("maps:${s.signature}:${paint.two_sided}"),repeat_mm:s.repeat_mm })
+        } else {
+            material.push(IntentSurface { signature:revision("paint:${unit01(paint.rgb.x)},${unit01(paint.rgb.y)},${unit01(paint.rgb.z)},${unit01(paint.metal)},${unit01(paint.rough)}:${paint.texture}:${paint.two_sided}") })
+        }
+    }
+    material
+}
+
+priv fn intent_part_material(s: IntentSurface, p: Part, frame: Frame) -> str fails { Invalid } {
+    let .Some(repeat) = s.repeat_mm else { return s.signature.clone() }
+    // Reuse the exporter's chart selection without packing GLB bytes.
+    let buf = Buffer { data:std.bytes.Bytes.new(),geo:Geometry { paints:[] } }
+    part(mut buf,p,frame,false)
+    let r = buf.geo.ranges[0]
+    if r.scale == "unknown" { return s.signature.clone() }
+    for uv in p.mesh.uv {
+        if !std.f64.is_finite((uv.u.to_f32().to_f64()*r.u/repeat).to_f32().to_f64()) || !std.f64.is_finite((uv.v.to_f32().to_f64()*r.v/repeat).to_f32().to_f64()) {
+            fail Invalid { code:"E_REPEAT",message:"part '${p.name}': increase the physical repeat" }
+        }
+    }
+    revision("${s.signature}:${r.u}:${r.v}")
+}
+
+// Compare oriented world triangles independently of triangle, vertex, and part
+// enumeration. Keep render attributes separate from physical shape evidence.
+@derive(Copy)
+priv struct IntentKey { a: u64, b: u64, c: u64, d: u64 }
+
+priv fn intent_key(data: std.bytes.Bytes) -> IntentKey {
+    let hash = std.hash.blake3(data.view_of())
+    IntentKey { a:std.bytes.load_u64_le(hash,0),b:std.bytes.load_u64_le(hash,8),c:std.bytes.load_u64_le(hash,16),d:std.bytes.load_u64_le(hash,24) }
+}
+
+priv fn intent_key_order(a: IntentKey, b: IntentKey) -> Ordering {
+    if a.a != b.a { return if a.a < b.a { .Less } else { .Greater } }
+    if a.b != b.b { return if a.b < b.b { .Less } else { .Greater } }
+    if a.c != b.c { return if a.c < b.c { .Less } else { .Greater } }
+    if a.d != b.d { return if a.d < b.d { .Less } else { .Greater } }
+    .Equal
+}
+
+priv fn intent_digest(mut keys: Vec<IntentKey>) -> str {
+    keys.sort_by(intent_key_order)
+    let data = std.bytes.Bytes.with_capacity(32*keys.len())
+    for k in keys {
+        data.push_u64_le(k.a)
+        data.push_u64_le(k.b)
+        data.push_u64_le(k.c)
+        data.push_u64_le(k.d)
+    }
+    std.enc.hex_32(std.hash.blake3(data.view_of()))
+}
+
+priv fn intent_float(mut data: std.bytes.Bytes, v: f64) {
+    data.push_u64_le(if v == 0.0 { 0 } else { std.f64.to_bits(v) })
+}
+
+priv fn intent_point(mut data: std.bytes.Bytes, p: Point) {
+    intent_float(mut data,p.x)
+    intent_float(mut data,p.y)
+    intent_float(mut data,p.z)
+}
+
+priv fn intent_less(a: Point, b: Point) -> bool {
+    if a.x != b.x { return a.x < b.x }
+    if a.y != b.y { return a.y < b.y }
+    a.z < b.z
+}
+
+priv fn intent_min(a: Point, b: Point) -> Point {
+    xyz(std.num.min(a.x,b.x),std.num.min(a.y,b.y),std.num.min(a.z,b.z))
+}
+
+priv fn intent_max(a: Point, b: Point) -> Point {
+    xyz(std.num.max(a.x,b.x),std.num.max(a.y,b.y),std.num.max(a.z,b.z))
+}
+
+priv fn intent_bounds(mut shape: IntentShape, lo: Point, hi: Point) {
+    if shape.bounds_mm.is_empty() { shape.bounds_mm = [lo,hi] }
+    else {
+        shape.bounds_mm[0] = intent_min(shape.bounds_mm[0],lo)
+        shape.bounds_mm[1] = intent_max(shape.bounds_mm[1],hi)
+    }
+}
+
+priv fn intent_square_sum(a: f64, b: f64, c: f64) -> f64 { a*a+b*b+c*c+a*b+b*c+c*a }
+
+priv fn intent_triangle(mut shape: IntentShape, a: Point, b: Point, c: Point) {
+    intent_bounds(mut shape,intent_min(a,intent_min(b,c)),intent_max(a,intent_max(b,c)))
+    let area = length(cross(sub(b,a),sub(c,a)))*0.5
+    shape.area_mm2 += area
+    shape.first = add(shape.first,mul(add(a,add(b,c)),area/3.0))
+    let m = xyz(intent_square_sum(a.x,b.x,c.x),intent_square_sum(a.y,b.y,c.y),intent_square_sum(a.z,b.z,c.z))
+    shape.second = add(shape.second,mul(m,area/6.0))
+}
+
+priv fn intent_mesh(mut row: IntentRow, mesh: Mesh, indices: Vec<u32>, measure: bool) -> IntentShape {
+    let shape = IntentShape {}
+    let geom: Vec<IntentKey> = Vec.with_capacity(indices.len()/3)
+    let shade: Vec<IntentKey> = Vec.with_capacity(indices.len()/3)
+    let bytes = std.bytes.Bytes.with_capacity(288)
+    for i in 0..indices.len()/3 {
+        let ids = [indices[3*i].to_u64(),indices[3*i+1].to_u64(),indices[3*i+2].to_u64()]
+        let a = mesh.points[ids[0]]
+        let b = mesh.points[ids[1]]
+        let c = mesh.points[ids[2]]
+        let start = if intent_less(b,a) && intent_less(b,c) { 1 } else if intent_less(c,a) { 2 } else { 0 }
+        bytes.clear()
+        for k in 0..3 { intent_point(mut bytes,mesh.points[ids[(start+k)%3]]) }
+        geom.push(intent_key(bytes))
+        for k in 0..3 {
+            let j = ids[(start+k)%3]
+            intent_point(mut bytes,mesh.normals[j])
+            intent_point(mut bytes,mesh.tangents[j])
+            intent_float(mut bytes,mesh.uv[j].u)
+            intent_float(mut bytes,mesh.uv[j].v)
+            intent_float(mut bytes,mesh.uv[j].sign)
+        }
+        shade.push(intent_key(bytes))
+        let scale = 1000.0
+        if measure { intent_triangle(mut shape,mul(a,scale),mul(b,scale),mul(c,scale)) }
+        else { intent_bounds(mut shape,mul(intent_min(a,intent_min(b,c)),scale),mul(intent_max(a,intent_max(b,c)),scale)) }
+    }
+    row.triangles = geom.len()
+    row.geometry = intent_digest(mut geom)
+    row.shading = intent_digest(mut shade)
+    row.bounds_mm = shape.bounds_mm.clone()
+    shape
+}
+
+@derive(std.Json)
+priv struct IntentMachine { boneRegions: Vec<str>, boneQuadOwners: Vec<u64> }
+
+priv fn intent_insert(mut snapshot: IntentSnapshot, move row: IntentRow) fails { Invalid } {
+    let id = row.id.clone()
+    if snapshot.rows.contains(id) { fail intent_conflict("E_INTENT_SELECTION",(id.clone(),"identity"),"ambiguous '$id'; give surviving regions and placed instances unique identities") }
+    snapshot.rows.insert(move id,move row)
+}
+
+priv fn intent_region(mut snapshot: IntentSnapshot, mut part: IntentRow, mesh: Mesh, name: str, indices: Vec<u32>, material: str) fails { Invalid } {
+    let id = "region:${part.frame.key}:$name"
+    let row = IntentRow { id:id.clone(),frame:part.frame.clone(),material:material.clone(),source:part.source,member_source:part.member_source }
+    let _ = intent_mesh(mut row,mesh,indices,false)
+    snapshot.region_indices.insert(id.clone(),indices.clone())
+    part.regions.push(move id)
+    intent_insert(mut snapshot,move row)?
+}
+
+priv fn intent_snapshot(doc: Document, path: str) -> IntentSnapshot needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let snapshot = IntentSnapshot {}
+    let materials = intent_materials(doc,path)?
+    let i: u64 = 0
+    let bad = Invalid { code:"E_INTENT_SELECTION",message:"resolved mesh identities do not match exported part frames" }
+    for frame in doc.frames {
+        if frame.kind != "part" {
+            intent_insert(mut snapshot,IntentRow { id:"frame:${frame.key}",frame:frame.clone() })?
+            continue
+        }
+        if i >= doc.parts.len() || i >= doc.picks.len() { fail move bad }
+        let p = doc.parts[i]
+        let pick = doc.picks[i]
+        if frame.key != p.name || pick.node != i || pick.instance != "one:${p.name}" { fail move bad }
+        i += 1
+        let material = intent_part_material(materials[p.mesh.material],p,frame)?
+        let row = IntentRow { id:pick.instance.clone(),frame:frame.clone(),end_mm:pick.end_mm.clone(),source:.Some(pick.source),member_source:pick.member_source,material:material.clone() }
+        let shape = intent_mesh(mut row,p.mesh,p.mesh.indices,true)
+        if shape.bounds_mm.is_empty() { fail move bad }
+        intent_bounds(mut snapshot.shape,shape.bounds_mm[0],shape.bounds_mm[1])
+        snapshot.shape.area_mm2 += shape.area_mm2
+        snapshot.shape.first = add(snapshot.shape.first,shape.first)
+        snapshot.shape.second = add(snapshot.shape.second,shape.second)
+        if p.solid_part is .Some(s) {
+            row.material = ""
+            for slice in boolean_slices(s,p.mesh.indices) {
+                let donor = s.donors[slice.owner]
+                // Use the full donor table, not just survivors: hiding a second
+                // occurrence must not rename the first one between revisions.
+                let repeated = for j in 0..s.donors.len() {
+                    if j != slice.owner && s.donors[j].source == donor.source { break true }
+                } else { false }
+                let name = if repeated {
+                    let _ = snapshot.ambiguous.insert("region:${frame.key}:${donor.source}")
+                    "${donor.source}@${slice.owner}"
+                } else { donor.source.clone() }
+                intent_region(mut snapshot,mut row,p.mesh,name,slice.indices,materials[donor.material].signature)?
+            }
+        } else if !p.extra.is_empty() {
+            // Machine ownership is the same quad-to-region table shipped in GLB.
+            let label = ",\"extras\":"
+            let err = Invalid { code:"E_INTENT_REGION",message:"cannot resolve machine triangle ownership for ${row.id}" }
+            if !p.extra.starts_with(label) { fail move err }
+            let machine = std.json.decode<IntentMachine>(p.extra[label.len()..p.extra.len()]) ?? fail err.clone()
+            if machine.boneQuadOwners.len()*6 != p.mesh.indices.len() { fail move err }
+            let slices: Vec<Vec<u32>> = Vec.filled(machine.boneRegions.len(),[])
+            for q in 0..machine.boneQuadOwners.len() {
+                let owner = machine.boneQuadOwners[q]
+                if owner >= slices.len() { fail move err }
+                for j in 0..6 { slices[owner].push(p.mesh.indices[6*q+j]) }
+            }
+            for j in 0..slices.len() { intent_region(mut snapshot,mut row,p.mesh,machine.boneRegions[j],slices[j],material)? }
+        }
+        row.regions.sort()
+        intent_insert(mut snapshot,move row)?
+    }
+    if i != doc.parts.len() || i != doc.picks.len() { fail move bad }
+    snapshot
+}
+
+priv fn intent_place(a: IntentRow, b: IntentRow) -> bool {
+    // Frame includes parent, world origin and all reflected basis columns.
+    let f = a.frame
+    let g = b.frame
+    f.kind == g.kind && f.parent == g.parent && f.origin_mm == g.origin_mm && f.x == g.x && f.y == g.y && f.z == g.z && a.end_mm == b.end_mm
+}
+
+priv fn intent_difference(a: IntentRow, b: IntentRow) -> str {
+    if !intent_place(a,b) { return "placement" }
+    if a.geometry != b.geometry { return "world geometry" }
+    if a.material != b.material || a.shading != b.shading { return "effective material or shading" }
+    if a.regions != b.regions { return "region identities" }
+    ""
+}
+
+priv fn intent_change(a: IntentRow, b: IntentRow, before: IntentSnapshot, after: IntentSnapshot) -> str fails { Invalid } {
+    let own = intent_difference(a,b)
+    if !own.is_empty() { return move own }
+    for id in a.regions {
+        let field = intent_difference(intent_row(before,id)?,intent_row(after,id)?)
+        if !field.is_empty() { return "$id $field" }
+    }
+    ""
+}
+
+priv struct IntentSide { doc: Document, snap: IntentSnapshot }
+priv struct IntentPair { before: IntentSide, after: IntentSide }
+priv struct IntentMotion { from: Basis, to: Basis, start: Point, end: Point }
+
+priv fn intent_axes(f: Frame) -> Basis { Basis { x:glb_axis(f.x),y:glb_axis(f.y),z:glb_axis(f.z) } }
+
+priv fn intent_rotate(m: IntentMotion, v: Point) -> Point {
+    transform(m.to,xyz(dot(m.from.x,v),dot(m.from.y,v),dot(m.from.z,v)))
+}
+
+priv fn intent_move(m: IntentMotion, p: Point) -> Point { add(m.end,intent_rotate(m,sub(p,m.start))) }
+
+priv fn intent_motion(a: Frame, b: Frame) -> IntentMotion {
+    IntentMotion { from:intent_axes(a),to:intent_axes(b),start:glb_axis(a.origin_mm),end:glb_axis(b.origin_mm) }
+}
+
+priv fn intent_proper(m: IntentMotion) -> bool {
+    dot(cross(m.from.x,m.from.y),m.from.z)*dot(cross(m.to.x,m.to.y),m.to.z) > 0.0
+}
+
+priv fn intent_moving(m: IntentMotion) -> bool {
+    !intent_near(m.start,m.end) || length(sub(m.from.x,m.to.x))+length(sub(m.from.y,m.to.y))+length(sub(m.from.z,m.to.z)) > 1.0e-8
+}
+
+priv fn intent_near(a: Point, b: Point) -> bool {
+    // Engine world positions have already passed through float32 metres.
+    length(sub(a,b)) <= 0.001 + 4.0e-7*std.num.max(length(a),length(b))
+}
+
+priv fn intent_vertex(old: Mesh, next: Mesh, k: u64, m: IntentMotion, appearance: bool) -> bool {
+    if !intent_near(intent_move(m,mul(old.points[k],1000.0)),mul(next.points[k],1000.0)) { return false }
+    if !appearance { return true }
+    let a = old.uv[k]
+    let b = next.uv[k]
+    a.u == b.u && a.v == b.v && a.sign == b.sign &&
+        length(sub(intent_rotate(m,old.normals[k]),next.normals[k])) <= 1.0e-7 &&
+        length(sub(intent_rotate(m,old.tangents[k]),next.tangents[k])) <= 1.0e-7
+}
+
+priv fn intent_rigid_mesh(old: Mesh, next: Mesh, m: IntentMotion, appearance: bool) -> bool {
+    if old.points.len() != next.points.len() || old.indices.len() != next.indices.len() || !intent_vertex(old,next,0,m,appearance) || old.indices != next.indices { return false }
+    for k in 1..old.points.len() { if !intent_vertex(old,next,k,m,appearance) { return false } }
+    true
+}
+
+priv fn intent_pose(a: Frame, b: Frame, m: IntentMotion) -> bool {
+    let from = intent_axes(a)
+    let to = intent_axes(b)
+    intent_near(intent_move(m,glb_axis(a.origin_mm)),glb_axis(b.origin_mm)) &&
+        length(sub(intent_rotate(m,from.x),to.x)) <= 1.0e-8 && length(sub(intent_rotate(m,from.y),to.y)) <= 1.0e-8 && length(sub(intent_rotate(m,from.z),to.z)) <= 1.0e-8
+}
+
+priv fn intent_rides(a: IntentRow, b: IntentRow, docs: IntentPair, m: IntentMotion, appearance: bool) -> bool {
+    if a.frame.parent != b.frame.parent || a.frame.kind != b.frame.kind || !intent_pose(a.frame,b.frame,m) { return false }
+    if a.id.starts_with("frame:") { return true }
+    if !a.end_mm.is_empty() && !intent_near(intent_move(m,glb_axis(a.end_mm)),glb_axis(b.end_mm)) { return false }
+    let i = for k in 0..docs.before.doc.parts.len() { if docs.before.doc.parts[k].name == a.frame.key { break k } } else { return false }
+    let j = for k in 0..docs.after.doc.parts.len() { if docs.after.doc.parts[k].name == b.frame.key { break k } } else { return false }
+    let old = docs.before.doc.parts[i].mesh
+    let next = docs.after.doc.parts[j].mesh
+    if a.id.starts_with("region:") {
+        let .Some(x) = docs.before.snap.region_indices.get_view(a.id) else { return false }
+        let .Some(y) = docs.after.snap.region_indices.get_view(b.id) else { return false }
+        if x != y { return false }
+        for i in 0..x.len() { if !intent_vertex(old,next,x[i].to_u64(),m,appearance) { return false } }
+        return true
+    }
+    intent_rigid_mesh(old,next,m,appearance)
+}
+
+priv fn intent_attachment_chain(x: IntentRow, docs: IntentPair, target: str, m: IntentMotion, rigid: bool) -> bool {
+    let key = x.frame.key.clone()
+    // An owned region already lives in the target frame. Other followers
+    // need the same actual ancestry, not merely a coincident displacement.
+    if key == target { return rigid && x.id.starts_with("region:") }
+    // Resolved frames are built in parent-before-child order. Bound the walk
+    // anyway, so an invalid cycle can never produce an unbounded traversal.
+    for _ in 0..docs.before.doc.frames.len() {
+        let a = docs.before.snap.rows.get_view("one:$key") ?? docs.before.snap.rows.get_view("frame:$key") ?? return false
+        let b = docs.after.snap.rows.get_view(a.id) ?? return false
+        if a.frame.kind != b.frame.kind || a.frame.parent != b.frame.parent || !intent_pose(a.frame,b.frame,m) { return false }
+        let before = docs.before.doc.attachment_keys.lookup(key) ?? ""
+        let after = docs.after.doc.attachment_keys.lookup(key) ?? ""
+        if before != after || a.frame.parent.is_empty() || (before.is_empty() && a.frame.kind != "socket") { return false }
+        if a.frame.parent == target { return rigid || before == "${target}.end" }
+        key = a.frame.parent.clone()
+    }
+    false
+}
+
+priv fn intent_followers(r: IntentRequest, docs: IntentPair) fails { Invalid } {
+    if r.followers.is_empty() { return }
+    if r.targets.len() != 1 { fail Invalid { code:"E_INTENT_FOLLOWER",message:"followers require one exact moving target" } }
+    let a = docs.before.snap
+    let b = docs.after.snap
+    let from = intent_row(a,r.targets[0])?
+    let to = intent_row(b,r.targets[0])?
+    let m = intent_motion(from.frame,to.frame)
+    let rigid = !from.id.starts_with("region:") && intent_moving(m) && intent_proper(m) && intent_rides(from,to,docs,m,false)
+    if !rigid {
+        if !from.id.starts_with("one:") || from.frame.parent != to.frame.parent || from.end_mm.len() != 3 || to.end_mm.len() != 3 || !intent_proper(m) {
+            fail intent_conflict("E_INTENT_FOLLOWER",(from.id.clone(),"target"),"cannot establish rigid or endpoint motion for '${from.id}'; use a rigid target or a moving part end")
+        }
+        m.start = glb_axis(from.end_mm)
+        m.end = glb_axis(to.end_mm)
+        if !intent_moving(m) { fail intent_conflict("E_INTENT_FOLLOWER",(from.id.clone(),"target"),"neither '${from.id}' nor its end moves rigidly") }
+    }
+    for id in r.followers {
+        let x = intent_row(a,id)?
+        let y = intent_row(b,id)?
+        let err = intent_conflict("E_INTENT_FOLLOWER",(id.clone(),"follower"),"'$id' did not preserve its attachment, pose, shape, region ownership, or appearance under '${from.id}' motion")
+        if !intent_attachment_chain(x,docs,from.frame.key,m,rigid) || x.material != y.material || x.regions != y.regions || !intent_rides(x,y,docs,m,true) { fail move err }
+        for i in 0..x.regions.len() {
+            let p = intent_row(a,x.regions[i])?
+            let q = intent_row(b,x.regions[i])?
+            if p.material != q.material || !intent_rides(p,q,docs,m,true) { fail move err }
+        }
+    }
+}
+
+priv fn intent_inherits(a: IntentRow, b: IntentRow, docs: IntentPair, roles: Map<str,str>) -> bool fails { Invalid } {
+    if !a.id.starts_with("region:") { return false }
+    let owner = "one:${a.frame.key}"
+    if (roles.get(owner) ?? "") != "target" { return false }
+    let p = intent_row(docs.before.snap,owner)?
+    let q = intent_row(docs.after.snap,owner)?
+    // Machine regions use the owner's one material. Boolean donors don't;
+    // requiring the former on both sides never grants a donor recolor.
+    let uniform = !p.material.is_empty() && !q.material.is_empty() && a.material == p.material && b.material == q.material
+    let m = intent_motion(p.frame,q.frame)
+    (a.material == b.material || uniform) && intent_proper(m) && intent_rides(a,b,docs,m,true)
+}
+
+priv fn intent_recast_mesh(a: Mesh, b: Mesh, m: IntentMotion, mut work: u64) -> bool fails { Invalid } {
+    if a.points.len() != b.points.len() || a.indices.len() != b.indices.len() || !intent_vertex(a,b,0,m,false) { return false }
+    work += a.points.len()+a.indices.len()
+    if work > INTENT_WORK { fail Invalid { code:"E_INTENT_BUDGET",message:"redesign rigid comparison exceeded its work limit; split the edit into smaller projects" } }
+    intent_rigid_mesh(a,b,m,false)
+}
+
+priv fn intent_dominant(side: IntentSide) -> u64 fails { Invalid } {
+    let node: u64 = 0
+    let largest = -1.0
+    for p in side.doc.picks {
+        let b = intent_row(side.snap,p.instance)?.bounds_mm
+        let d = sub(b[1],b[0])
+        let span = dot(d,d)
+        if span > largest { largest = span; node = p.node }
+    }
+    node
+}
+
+priv fn intent_mesh_basis(mesh: Mesh, i: u64, j: u64) -> Option<Basis> {
+    let x = sub(mesh.points[i],mesh.points[0])
+    let z = cross(x,sub(mesh.points[j],mesh.points[0]))
+    if dot(z,z) <= 1.0e-24 { return .None }
+    let a = unit(x)
+    let c = unit(z)
+    .Some(Basis { x:a,y:cross(c,a),z:c })
+}
+
+priv fn intent_mesh_baseline(mesh: Mesh) -> (u64,u64) {
+    let i: u64 = 0
+    let j: u64 = 0
+    let far = 0.0
+    for k in 1..mesh.points.len() {
+        let d = sub(mesh.points[k],mesh.points[0])
+        if dot(d,d) > far { far = dot(d,d); i = k }
+    }
+    far = 0.0
+    for k in 1..mesh.points.len() {
+        let d = cross(sub(mesh.points[i],mesh.points[0]),sub(mesh.points[k],mesh.points[0]))
+        if dot(d,d) > far { far = dot(d,d); j = k }
+    }
+    (i,j)
+}
+
+// If the surviving placements share a motion, remove it before comparing
+// visible geometry. This also covers a translated or rotated retessellation.
+priv fn intent_registration(docs: IntentPair) -> Option<IntentMotion> fails { Invalid } {
+    let registration: Option<IntentMotion> = .None
+    for pick in docs.before.doc.picks {
+        let .Some(b) = docs.after.snap.rows.get_view(pick.instance) else { continue }
+        let a = intent_row(docs.before.snap,pick.instance)?
+        if registration is .Some(m) {
+            if !intent_pose(a.frame,b.frame,m) { return .None }
+        } else {
+            let m = intent_motion(a.frame,b.frame)
+            if !intent_proper(m) || !intent_moving(m) { return .None }
+            registration = .Some(m)
+        }
+    }
+    registration
+}
+
+priv const INTENT_GRID: u64 = 80
+priv const INTENT_WORK: u64 = 60000000
+priv const INTENT_ALIGNMENTS: u64 = 16
+
+@derive(std.Json)
+priv struct IntentWitness { axis: str, kind: str, sample_mm: Vec<f64>, tolerance_mm: f64, aligned: bool }
+
+@derive(Copy)
+priv struct IntentDepth { near: f64, far: f64 }
+
+priv fn intent_empty_depth() -> IntentDepth { IntentDepth { near:std.f64.MAX,far:-std.f64.MAX } }
+
+@derive(Copy)
+priv struct IntentEnvelope { lo: IntentDepth, hi: IntentDepth, hits: u64 = 0 }
+
+@derive(Copy)
+priv struct IntentGrid { axis: u64, x: f64, y: f64, u: f64, v: f64 }
+
+priv fn intent_project(g: IntentGrid, local: Point, alignment: Option<IntentMotion>) -> Point {
+    let mm = mul(local,1000.0)
+    let p = if alignment is .Some(m) { intent_move(m,mm) } else { mm }
+    let q = if g.axis == 0 { xyz(p.y,p.z,p.x) } else if g.axis == 1 { xyz(p.z,p.x,p.y) } else { p }
+    xyz((q.x-g.x)/g.u,(q.y-g.y)/g.v,q.z)
+}
+
+priv fn intent_cell(x: f64) -> u64 { std.num.clamp(x,0.0,(INTENT_GRID-1).to_f64()).to_u64() }
+
+priv fn intent_raster(doc: Document, g: IntentGrid, alignment: Option<IntentMotion>, mut work: u64) -> Vec<IntentDepth> fails { Invalid } {
+    let depth = Vec.filled(INTENT_GRID*INTENT_GRID,intent_empty_depth())
+    for p in doc.parts {
+        let m = p.mesh
+        for i in 0..m.indices.len()/3 {
+            work += 1
+            if work > INTENT_WORK { fail Invalid { code:"E_INTENT_BUDGET",message:"redesign visibility sampling exceeded its work limit; split the edit into smaller projects" } }
+            let a = intent_project(g,m.points[m.indices[3*i].to_u64()],alignment)
+            let b = intent_project(g,m.points[m.indices[3*i+1].to_u64()],alignment)
+            let c = intent_project(g,m.points[m.indices[3*i+2].to_u64()],alignment)
+            let ab = sub(b,a)
+            let ac = sub(c,a)
+            let det = ab.x*ac.y-ab.y*ac.x
+            if std.f64.abs(det) < 1.0e-12 { continue }
+            let lo = intent_min(a,intent_min(b,c))
+            let hi = intent_max(a,intent_max(b,c))
+            let x0 = intent_cell(lo.x)
+            let x1 = intent_cell(hi.x)+1
+            let y0 = intent_cell(lo.y)
+            let y1 = intent_cell(hi.y)+1
+            work += (x1-x0)*(y1-y0)
+            if work > INTENT_WORK { fail Invalid { code:"E_INTENT_BUDGET",message:"redesign visibility sampling exceeded its work limit; split the edit into smaller projects" } }
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let dx = x.to_f64()+0.5-a.x
+                    let dy = y.to_f64()+0.5-a.y
+                    let u = (dx*ac.y-dy*ac.x)/det
+                    let v = (ab.x*dy-ab.y*dx)/det
+                    if u < -1.0e-10 || v < -1.0e-10 || u+v > 1.0000000001 { continue }
+                    let z = a.z+u*ab.z+v*ac.z
+                    let k = y*INTENT_GRID+x
+                    depth[k].near = std.num.min(depth[k].near,z)
+                    depth[k].far = std.num.max(depth[k].far,z)
+                }
+            }
+        }
+    }
+    depth
+}
+
+priv fn intent_sample(mut range: IntentEnvelope, hit: IntentDepth) {
+    if hit.near == std.f64.MAX { return }
+    if range.hits == 0 { range.lo = hit; range.hi = hit }
+    else {
+        range.lo.near = std.num.min(range.lo.near,hit.near)
+        range.lo.far = std.num.min(range.lo.far,hit.far)
+        range.hi.near = std.num.max(range.hi.near,hit.near)
+        range.hi.far = std.num.max(range.hi.far,hit.far)
+    }
+    range.hits += 1
+}
+
+// First/last hits describe the visible envelope from both directions without
+// counting coincident or buried triangles. Compare ranges over four nearby
+// rays to reject edge flips and jitter magnified by a steep surface.
+priv fn intent_sample_witness(docs: IntentPair, alignment: Option<IntentMotion>, mut work: u64) -> Option<IntentWitness> fails { Invalid } {
+    let a = docs.before.snap.shape.bounds_mm
+    let b = docs.after.snap.shape.bounds_mm
+    let lo = b[0]
+    let hi = b[1]
+    if alignment is .Some(m) {
+        for i in 0..8 {
+            let p = intent_move(m,xyz(a[i%2].x,a[(i/2)%2].y,a[i/4].z))
+            lo = intent_min(lo,p)
+            hi = intent_max(hi,p)
+        }
+    } else {
+        lo = intent_min(lo,a[0])
+        hi = intent_max(hi,a[1])
+    }
+    let tol = 0.01 + 4.0e-7*std.num.max(length(lo),length(hi))
+    let low = components(lo)
+    let high = components(hi)
+    let axes: Vec<str> = ["X","Y","Z"]
+    for axis in 0..3 {
+        let x = (axis+1)%3
+        let y = (axis+2)%3
+        let sx = (high[x]-low[x])/INTENT_GRID.to_f64()
+        let sy = (high[y]-low[y])/INTENT_GRID.to_f64()
+        if sx <= 0.0 || sy <= 0.0 { continue }
+        let empty = IntentEnvelope { lo:intent_empty_depth(),hi:intent_empty_depth() }
+        let before = Vec.filled(INTENT_GRID*INTENT_GRID,empty)
+        let after = Vec.filled(INTENT_GRID*INTENT_GRID,empty)
+        for s in 0..4 {
+            let g = IntentGrid { axis,x:low[x]+if s%2 == 0 { -tol } else { tol },y:low[y]+if s<2 { -tol } else { tol },u:sx,v:sy }
+            let a = intent_raster(docs.before.doc,g,alignment,mut work)?
+            let b = intent_raster(docs.after.doc,g,.None,mut work)?
+            for k in 0..a.len() {
+                intent_sample(mut before[k],a[k])
+                intent_sample(mut after[k],b[k])
+            }
+        }
+        for k in 0..before.len() {
+            let a = before[k]
+            let b = after[k]
+            let kind = if (a.hits == 4 && b.hits == 0) || (a.hits == 0 && b.hits == 4) { "silhouette" }
+            else if a.hits == 4 && b.hits == 4 && (b.lo.near-a.hi.near > tol || a.lo.near-b.hi.near > tol || b.lo.far-a.hi.far > tol || a.lo.far-b.hi.far > tol) { "visible depth" }
+            else { continue }
+            return .Some(IntentWitness { axis:axes[axis].clone(),kind,sample_mm:[low[x]+(k%INTENT_GRID).to_f64()*sx+0.5*sx,low[y]+(k/INTENT_GRID).to_f64()*sy+0.5*sy],tolerance_mm:tol,aligned:alignment.is_some() })
+        }
+    }
+    .None
+}
+
+priv fn intent_new_alignment(m: IntentMotion, seen: Vec<IntentMotion>) -> bool {
+    let zero = xyz(0.0,0.0,0.0)
+    for a in seen {
+        if length(sub(intent_move(a,zero),intent_move(m,zero))) > 1.0e-5 { continue }
+        if length(sub(intent_rotate(a,RIGHT),intent_rotate(m,RIGHT)))+length(sub(intent_rotate(a,UP),intent_rotate(m,UP)))+length(sub(intent_rotate(a,FRONT),intent_rotate(m,FRONT))) <= 1.0e-9 { return false }
+    }
+    true
+}
+
+// For each projected axis, bound the two extrema of the actual geometry,
+// not just of the rotated box. The corner sum is an upper bound on the
+// radius; a vertex reaching the strongest source axis gives a lower bound
+// after allowing for the other two axes. Both are exact for translations.
+priv fn intent_compatible_bounds(a: Vec<Point>, b: Vec<Point>, m: IntentMotion) -> bool {
+    let c = intent_move(m,mul(add(a[0],a[1]),0.5))
+    let r = mul(sub(a[1],a[0]),0.5)
+    let tol = 0.01 + 4.0e-7*std.num.max(length(c)+length(r),std.num.max(length(b[0]),length(b[1])))
+    let center = components(c)
+    let lo = components(b[0])
+    let hi = components(b[1])
+    let x = components(intent_rotate(m,RIGHT))
+    let y = components(intent_rotate(m,UP))
+    let z = components(intent_rotate(m,FRONT))
+    for k in 0..3 {
+        let u = r.x*std.f64.abs(x[k])
+        let v = r.y*std.f64.abs(y[k])
+        let w = r.z*std.f64.abs(z[k])
+        let outer = u+v+w
+        let inner = 2.0*std.num.max(u,std.num.max(v,w))-outer
+        // A proposed shift past both ends cannot explain this axis. Keep
+        // nested bounds: a common rigid pose and a genuine resize can coexist.
+        if (center[k]-outer > lo[k]+tol && center[k]+inner > hi[k]+tol) ||
+            (center[k]-inner < lo[k]-tol && center[k]+outer < hi[k]-tol) { return false }
+    }
+    true
+}
+
+priv fn intent_aligned(docs: IntentPair, m: IntentMotion, mut seen: Vec<IntentMotion>, mut work: u64) -> IntentWitness fails { Invalid } {
+    if seen.len() >= INTENT_ALIGNMENTS { fail Invalid { code:"E_INTENT_BUDGET",message:"redesign has too many plausible rigid alignments; split the edit into smaller projects" } }
+    let witness = intent_sample_witness(docs,.Some(m.clone()),mut work)? ?? fail Invalid { code:"E_INTENT_NO_GEOMETRY",message:"redesign is a rigid recast or has only hidden changes after alignment; change exposed geometry, not only pose, paint or identities" }
+    seen.push(m.clone())
+    move witness
+}
+
+// Test a dominant mesh against the other revision in each direction, not
+// every combination of parts. Matching geometry only proposes a transform;
+// the full visible envelope, including added or removed parts, must change.
+priv fn intent_geometry_alignments(docs: IntentPair, reverse: bool, mut seen: Vec<IntentMotion>, mut work: u64, mut witness: IntentWitness) fails { Invalid } {
+    let source = if reverse { docs.after } else { docs.before }
+    let dest = if reverse { docs.before } else { docs.after }
+    let a = source.doc.parts[intent_dominant(source)?].mesh
+    work += 2*a.points.len()
+    if work > INTENT_WORK { fail Invalid { code:"E_INTENT_BUDGET",message:"redesign registration exceeded its work limit; split the edit into smaller projects" } }
+    let (i,j) = intent_mesh_baseline(a)
+    let .Some(from) = intent_mesh_basis(a,i,j) else { return }
+    let src_bounds = source.snap.shape.bounds_mm
+    let dst_bounds = dest.snap.shape.bounds_mm
+    for part in dest.doc.parts {
+        let b = part.mesh
+        if a.points.len() != b.points.len() || a.indices.len() != b.indices.len() { continue }
+        let .Some(to) = intent_mesh_basis(b,i,j) else { continue }
+        let m = IntentMotion { from:from.clone(),to:move to,start:mul(a.points[0],1000.0),end:mul(b.points[0],1000.0) }
+        if !intent_moving(m) || !intent_compatible_bounds(src_bounds,dst_bounds,m) { continue }
+        let inverse = IntentMotion { from:m.to.clone(),to:m.from.clone(),start:m.end,end:m.start }
+        if !intent_compatible_bounds(dst_bounds,src_bounds,inverse) { continue }
+        let forward = if reverse { move inverse } else { m.clone() }
+        if !intent_new_alignment(forward,seen) || !intent_recast_mesh(a,b,m,mut work)? { continue }
+        witness = intent_aligned(docs,forward,mut seen,mut work)?
+    }
+}
+
+priv fn intent_witness(docs: IntentPair) -> Option<IntentWitness> fails { Invalid } {
+    let work: u64 = 0
+    let .Some(world) = intent_sample_witness(docs,.None,mut work)? else { return .None }
+    let witness = world.clone()
+    let seen: Vec<IntentMotion> = []
+    // Registration can move a stationary renamed part in the comparison.
+    // It may veto a world-space witness, never create one on its own.
+    if intent_registration(docs)? is .Some(m) {
+        witness = intent_aligned(docs,m,mut seen,mut work)?
+    }
+    intent_geometry_alignments(docs,false,mut seen,mut work,mut witness)?
+    intent_geometry_alignments(docs,true,mut seen,mut work,mut witness)?
+    // Equal-sized world bounds also provide a translation hypothesis when
+    // mesh indices no longer correspond (e.g. because of retessellation).
+    let a = docs.before.snap.shape.bounds_mm
+    let b = docs.after.snap.shape.bounds_mm
+    if intent_near(sub(a[1],a[0]),sub(b[1],b[0])) {
+        let axes = Basis { x:RIGHT,y:UP,z:FRONT }
+        let m = IntentMotion { from:axes.clone(),to:move axes,start:mul(add(a[0],a[1]),0.5),end:mul(add(b[0],b[1]),0.5) }
+        if intent_moving(m) && intent_new_alignment(m,seen) { witness = intent_aligned(docs,m,mut seen,mut work)? }
+    }
+    .Some(move witness)
+}
+
+priv fn intent_exact(id: str) -> bool {
+    let fields = id.split(":")
+    if fields[0] == "region" {
+        if fields.len() != 3 { return false }
+    } else if fields.len() != 2 || (fields[0] != "one" && fields[0] != "frame") { return false }
+    for i in 1..fields.len() {
+        let pieces = fields[i].split("@")
+        if pieces.len() != 1 {
+            if fields[0] != "region" || i != 2 || pieces.len() != 2 { return false }
+            let slot = std.num.parse_u64(pieces[1]) ?? return false
+            if "$slot" != pieces[1] { return false }
+        }
+        for token in pieces[0].split(".") {
+            if token.is_empty() { return false }
+            // Repeat and mirror suffixes can exceed the source identifier cap.
+            for k in 0..token.len() {
+                let c = token.byte(k)
+                if !(c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (k > 0 && c >= 48 && c <= 57)) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn intent_roles(r: IntentRequest) -> Map<str,str> fails { Invalid } {
+    let roles: Map<str,str> = Map.new()
+    if r.mode != "narrow" && r.mode != "redesign" { fail Invalid { code:"E_INTENT",message:"mode must be narrow or redesign" } }
+    if r.mode == "narrow" && (r.targets.len() != 1 || !r.add.is_empty() || !r.remove.is_empty()) {
+        fail Invalid { code:"E_INTENT",message:"narrow requires one exact target and forbids add/remove; use redesign for identity changes" }
+    }
+    for (role,ids) in [("target",r.targets.clone()),("follower",r.followers.clone()),("protect",r.protect.clone()),("add",r.add.clone()),("remove",r.remove.clone()),("exclude",r.exclude.clone())] {
+        for id in ids {
+            if !intent_exact(id) { fail intent_conflict("E_INTENT_SELECTION",(id.clone(),role.clone()),"'$id' is not an exact identity; choose one:NAME, region:PART:NAME, or frame:NAME") }
+            if roles.contains(id) { fail intent_conflict("E_INTENT_SELECTION",(id.clone(),role.clone()),"'$id' occurs more than once; give each identity exactly one role") }
+            roles.insert(id.clone(),role.clone())
+        }
+    }
+    roles
+}
+
+priv fn intent_row(snapshot: IntentSnapshot, id: str) -> view IntentRow from { snapshot } fails { Invalid } {
+    snapshot.rows.get_view(id) ?? fail intent_conflict("E_INTENT_SELECTION",(id.clone(),"identity"),"missing identity '$id'; select again")
+}
+
+priv fn intent_rows(snapshot: IntentSnapshot) -> Vec<IntentRow> fails { Invalid } {
+    let ids: Vec<str> = []
+    for id in snapshot.rows.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    let rows: Vec<IntentRow> = []
+    for id in ids { rows.push(intent_row(snapshot,id)?.to_owned()) }
+    rows
+}
+
+priv fn intent_inventory(libraries: Libraries, path: str, text: str, style: str) -> IntentInventory needs { std.sys.Fs, std.os.Libc } fails { Invalid } {
+    let snapshot = intent_snapshot(document(libraries,text,style,false)?,path)?
+    IntentInventory { style:style.clone(),revision:project_revision(libraries,text),identities:intent_rows(snapshot)? }
+}
+
+priv fn intent_compare(docs: IntentPair, roles: Map<str,str>) -> (Vec<str>,Vec<str>,Vec<str>) fails { Invalid } {
+    let before = docs.before.snap
+    let after = docs.after.snap
+    for id in roles.keys_view() {
+        let role = roles.get(id) ?? fail Invalid { code:"E_INTENT",message:"missing role for '$id'" }
+        // Add resolves the new identity, remove resolves the old one. A
+        // donor may gain or lose its owner suffix on the opposite side.
+        if (role != "add" && before.ambiguous.contains(id)) || (role != "remove" && after.ambiguous.contains(id)) {
+            fail intent_conflict("E_INTENT_SELECTION",(id.clone(),role.clone()),"'$id' names repeated Boolean donors; select the exact region with @boneOwner from intent")
+        }
+        let had = before.rows.contains(id)
+        let has = after.rows.contains(id)
+        let conflict = match role {
+            "exclude" => if had || has { "must be absent in both revisions" } else { "" },
+            "add" => if had || !has { "must be absent before and present after" } else { "" },
+            "remove" => if !had || has { "must be present before and absent after" } else { "" },
+            _ => if !had || !has { "must identify exactly one existing item in both revisions" } else { "" },
+        }
+        if !conflict.is_empty() { fail intent_conflict("E_INTENT_SCOPE",(id.clone(),role.clone()),"$role '$id' $conflict; inspect the active style and repair the request or candidate") }
+        if role == "protect" || role == "target" || role == "follower" {
+            let change = intent_change(intent_row(before,id)?,intent_row(after,id)?,before,after)?
+            if role == "protect" && !change.is_empty() {
+                fail intent_conflict("E_LOCKED",(id.clone(),change.clone()),"protected '$id' changed ($change); restore the protected item or narrow the candidate edit")
+            }
+            if role != "protect" && change.is_empty() {
+                fail intent_conflict("E_INTENT_NO_CHANGE",(id.clone(),role.clone()),"$role '$id' did not change; fix the candidate or remove the follower")
+            }
+        }
+    }
+    let changed: Vec<str> = []
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for id in before.rows.keys_view() {
+        let a = intent_row(before,id)?
+        if after.rows.get_view(id) is .Some(b) {
+            let field = intent_change(a,b,before,after)?
+            if field.is_empty() { continue }
+            // A stable parent can summarize independently authorized region edits.
+            let region_edit = !a.regions.is_empty() && !b.regions.is_empty() && intent_place(a,b) && a.material == b.material
+            if !roles.contains(id) && !region_edit && !intent_inherits(a,b,docs,roles)? {
+                fail intent_conflict("E_INTENT_SCOPE",(id.clone(),field.clone()),"undeclared change to '$id' ($field); restore it or explicitly authorize it")
+            }
+            changed.push(id.clone())
+        } else {
+            if !roles.contains(id) { fail intent_conflict("E_INTENT_SCOPE",(id.clone(),"remove"),"undeclared removal of '$id'; restore it or list it under remove") }
+            removed.push(id.clone())
+        }
+    }
+    for id in after.rows.keys_view() {
+        if before.rows.contains(id) { continue }
+        if !roles.contains(id) { fail intent_conflict("E_INTENT_SCOPE",(id.clone(),"add"),"undeclared addition of '$id'; remove it or list it under add") }
+        added.push(id.clone())
+    }
+    changed.sort()
+    added.sort()
+    removed.sort()
+    (move changed,move added,move removed)
+}
+
+// Caller reads bounded text and uses save only after this gate passes. Resolve
+// the candidate as the NEW destination, never relative to a staging file.
+priv fn validate_intent(libraries: Libraries, input: IntentCandidate, request: IntentRequest) -> IntentReport needs { std.sys.Fs, std.os.Libc } fails { Invalid, std.sys.IoError } {
+    let style = input.style
+    let text = input.text
+    let next = input.next
+    if style != request.style || (style != "A" && style != "C") {
+        fail Invalid { code:"E_STYLE",message:"intent expects style '${request.style}', got '$style'; select and apply in the same A or C style" }
+    }
+    let rev = project_revision(libraries,text)
+    if rev != request.revision { fail Invalid { code:"E_REVISION",message:"source or imported modules changed; select and rebuild the intent from the current revision" } }
+    let roles = intent_roles(request)?
+    if next.len() > DOCUMENT_LIMIT { fail Invalid { code:"E_DOCUMENT",message:"candidate exceeds $DOCUMENT_LIMIT bytes" } }
+    let occupied = try { let _ = std.sys.Fs.lstat(input.destination)?; true } catch {
+        std.sys.IoError { kind:.NotFound,.. } => false,
+        _ => ?,
+    }
+    if occupied { fail std.sys.IoError { kind:.Exists,path:input.destination.clone() } }
+    // save still owns the atomic, no-replace check at publication time.
+    check_destination(libraries,input.destination,next)?
+    let candidate = load_libraries(input.destination,next)?
+    if candidate.digest != libraries.digest { fail Invalid { code:"E_REVISION",message:"candidate changed the import set; preserve the original project dependencies" } }
+    let old = document(libraries,text,style,false)?
+    let fresh = document(candidate,next,style,false)?
+    let a = intent_snapshot(old,input.source_path)?
+    let b = intent_snapshot(fresh,input.destination)?
+    let docs = IntentPair { before:IntentSide { doc:move old,snap:move a },after:IntentSide { doc:move fresh,snap:move b } }
+    let before = docs.before.snap
+    let after = docs.after.snap
+    let (changed,added,removed) = intent_compare(docs,roles)?
+    // Keep established lock, no-change and undeclared-scope errors ahead of
+    // the stronger motion and visibility checks.
+    intent_followers(request,docs)?
+    let moved = for id in changed {
+        if intent_row(before,id)?.geometry != intent_row(after,id)?.geometry { break true }
+    } else { false }
+    let witness: Option<IntentWitness> = if request.mode == "redesign" {
+        let w: Option<IntentWitness> = if moved || !added.is_empty() || !removed.is_empty() {
+            intent_witness(docs)?
+        } else { .None }
+        if w.is_none() {
+            fail Invalid { code:"E_INTENT_NO_GEOMETRY",message:"redesign has no demonstrated change in sampled silhouette or visible depth beyond tolerance; change exposed geometry, not only color, identity or hidden surfaces" }
+        }
+        move w
+    } else { .None }
+    let physical = if request.mode == "redesign" { witness.is_some() } else { moved }
+    IntentReport { mode:request.mode.clone(),style:style.clone(),source_revision:move rev,revision:project_revision(candidate,next),
+        bytes_written:next.len(),before:intent_rows(before)?,after:intent_rows(after)?,changed,added,removed,
+        protected:request.protect.clone(),excluded:request.exclude.clone(),before_shape:before.shape.clone(),after_shape:after.shape.clone(),physical_change:physical,witness }
+}

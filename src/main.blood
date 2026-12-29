@@ -47,7 +47,7 @@ priv struct EditReport {
     source_revision: str, revision: str, bytes_written: u64
 }
 
-priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone quality MODEL A|C [GEOMETRY] [--contact FIRST:SECOND]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone feature MODEL A|C one:NAME QUERY [ARGS...] [GEOMETRY]\nQUERY: instance | list | loop:OP:NAME:INDEX | face:DIRECTION | seat FACE U,V,W,D | opening LOOP | distance ONE | contact ONE | silhouette DIRECTION\nUse group:NAME instance to discover instances; see rules feature evidence for units, directions and limits.\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nGEOMETRY: [--mesh full|compact] [--max-triangles N]\nOPTIONS: [GEOMETRY] [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
+priv const USAGE: str = "csbone rules                 List topics\ncsbone rules starter         Get a runnable example\ncsbone rules TOPIC...        Include prerequisites once\ncsbone check MODEL A|C [OPTIONS]\ncsbone quality MODEL A|C [GEOMETRY] [--contact FIRST:SECOND]\ncsbone inspect MODEL A|C\ncsbone bindings MODEL A|C [paint:NAME]\ncsbone bind MODEL A|C REVISION paint:NAME RELATIVE.json|RELATIVE.fiber NEW.bone\ncsbone context MODEL A|C DEFINITION_ID...\ncsbone edit MODEL A|C REVISION DEFINITION_ID VALUE [DEFINITION_ID VALUE ...] NEW.bone (1..16 fields)\ncsbone preset MODEL A|C REVISION NAME [DEFINITION_ID VALUE ...] NEW.bone\ncsbone intent MODEL A|C       List exact identities and project revision\ncsbone apply MODEL A|C INTENT.json CANDIDATE.bone NEW.bone\nGuarded apply validates a complete candidate and writes only to a new path; see rules apply intent-conflicts.\ncsbone select MODEL A|C [one:NAME|group:NAME]\ncsbone feature MODEL A|C one:NAME QUERY [ARGS...] [GEOMETRY]\nQUERY: instance | list | loop:OP:NAME:INDEX | face:DIRECTION | seat FACE U,V,W,D | opening LOOP | distance ONE | contact ONE | silhouette DIRECTION\nUse group:NAME instance to discover instances; see rules feature evidence for units, directions and limits.\ncsbone model MODEL A|C REVISION OP TARGET VALUE LOCKS NEW.bone\nOP: nudge|turn|snap|edit|add|replace|delete|duplicate; LOCKS: comma-separated selectors or -\ncsbone export MODEL A|C NEW.glb [OPTIONS]\nGEOMETRY: [--mesh full|compact] [--max-triangles N]\nOPTIONS: [GEOMETRY] [--cache DIR] [--csfiber ABSOLUTE_PATH] [--size PIXELS] [--profile standard]\nA: Stylized, C: Photorealistic (embedded PBR). Dimensions in mm.\n"
 
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     // Publish only a fully closed file. A hard link cannot replace an existing target.
@@ -151,6 +151,8 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     let edit = args[0] == "edit" || args[0] == "bind" || args[0] == "preset"
     let context = args[0] == "context"
     let valid = match args[0] {
+        "intent" => args.len() == 3,
+        "apply" => args.len() == 6,
         "select" => args.len() == 3 || args.len() == 4,
         "feature" => args.len() >= 5 && args.len() <= 11,
         "model" => args.len() == 9,
@@ -167,9 +169,29 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proce
     if !valid {
         fail Invalid { code: "E_USAGE", message: USAGE }
     }
+    if args[0] == "intent" || args[0] == "apply" {
+        for i in 1..args.len() {
+            if args[i].is_empty() || args[i].starts_with("-") { fail Invalid { code:"E_USAGE",message:USAGE } }
+        }
+        if args[2] != "A" && args[2] != "C" { fail Invalid { code:"E_STYLE",message:"expected A or C" } }
+    }
     let source = std.sys.Fs.read_regular_bounded(args[1], DOCUMENT_LIMIT)?
     let text = source.to_str()?
     let libraries = load_libraries(args[1],text)?
+    if args[0] == "intent" {
+        let report = intent_inventory(libraries,args[1],text,args[2])?
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
+    if args[0] == "apply" {
+        let request = intent_request(std.sys.Fs.read_regular_bounded(args[3],DOCUMENT_LIMIT)?.to_str()?)?
+        let next = std.sys.Fs.read_regular_bounded(args[4],DOCUMENT_LIMIT)?.to_str()?
+        let input = IntentCandidate { source_path:args[1].clone(),text:move text,style:args[2].clone(),destination:args[5].clone(),next:move next }
+        let report = validate_intent(libraries,input,request)?
+        save(input.destination,input.next)?
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     if args[0] == "feature" {
         let report = feature_json(libraries,text,args[2],args.slice(3,args.len()))?
         std.sys.Stdio.write_out("$report\n")?
