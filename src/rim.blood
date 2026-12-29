@@ -1,8 +1,48 @@
 namespace bone
 
-// Intersect the two translated supporting lines at each CCW corner.
-// Preserve vertex correspondence, even for collinear subdivisions.
-priv fn rim_offset(ring: Vec<Point>, amount: f64, line: u64) -> Vec<Point> fails { Invalid } {
+@derive(Copy)
+priv struct RimInterval { lo: f64 = 0.0, hi: f64 = 1.0 }
+
+// Intersect the parameter interval with a linear inequality q(t) >= 0.
+priv fn rim_clip(span: RimInterval, a: f64, b: f64) -> RimInterval {
+    if a < 0.0 && b < 0.0 { return RimInterval { lo:1.0,hi:0.0 } }
+    if a < 0.0 { return RimInterval { lo:std.num.max(span.lo,a/(a-b)),hi:span.hi } }
+    if b < 0.0 { return RimInterval { lo:span.lo,hi:std.num.min(span.hi,a/(a-b)) } }
+    span
+}
+
+// A moving vertex can touch a moving edge only where all four half-plane
+// tests hold. Each is affine: the edge translates but stays parallel.
+// Intersect the intervals even for strokes collinear throughout. 2 is a miss.
+priv fn rim_vertex_contact(q: Point, r: Point, a: Point, b: Point, c: Point, d: Point, axis: Point) -> f64 {
+    let start = sub(q,a)
+    let end = sub(r,c)
+    let x = cross(axis,start).z
+    let y = cross(axis,end).z
+    let eps = SECTION_EPS
+    let span = rim_clip(RimInterval {},eps+x,eps+y)
+    span = rim_clip(span,eps-x,eps-y)
+    if span.lo > span.hi { return 2.0 }
+    span = rim_clip(span,eps+dot(start,axis),eps+dot(end,axis))
+    span = rim_clip(span,eps+dot(sub(b,q),axis),eps+dot(sub(d,r),axis))
+    if span.lo <= span.hi { span.lo } else { 2.0 }
+}
+
+// Number the ring after winding normalization. Locate it for the author
+// with the unoffset XY coordinates in the panel's section plane.
+priv fn rim_xy(p: Point) -> str { "(${p.x}, ${p.y}) mm" }
+
+priv fn rim_corner_label(ring: Vec<Point>, i: u64) -> str {
+    "normalized CCW corner ${i+1} at ${rim_xy(ring[i])}"
+}
+
+priv fn rim_edge_label(ring: Vec<Point>, i: u64) -> str {
+    "normalized CCW edge ${i+1} from ${rim_xy(ring[i])} to ${rim_xy(ring[(i+1)%ring.len()])}"
+}
+
+// Intersect the translated supporting lines. Reflex corners have miters;
+// directions that double back do not. Keep one vertex per source corner.
+priv fn rim_offset(ring: Vec<Point>, amount: f64, label: str, line: u64) -> Vec<Point> fails { Invalid } {
     if amount == 0.0 { return ring.clone() }
     let n = ring.len()
     let result: Vec<Point> = []
@@ -10,20 +50,57 @@ priv fn rim_offset(ring: Vec<Point>, amount: f64, line: u64) -> Vec<Point> fails
         let a = unit(sub(ring[i],ring[(i+n-1)%n]))
         let b = unit(sub(ring[(i+1)%n],ring[i]))
         let scale = 1.0+dot(a,b)
-        if cross(a,b).z < -1.0e-12 || scale <= 1.0e-12 {
-            fail problem(line,"edge treatment requires a convex section without sharp reversals")
+        if scale <= 1.0e-12 {
+            fail problem(line,"$label edge treatment has a sharp reversal at ${rim_corner_label(ring,i)}; coordinates are unoffset panel XY; revise the section")
         }
         let outward = xyz(a.y+b.y,-a.x-b.x,0.0)
-        result.push(add(ring[i],mul(outward,amount/scale)))
+        let p = add(ring[i],mul(outward,amount/scale))
+        if !geo_fin(p.x) || !geo_fin(p.y) || std.f64.abs(p.x) > 1000000.0 || std.f64.abs(p.y) > 1000000.0 {
+            fail problem(line,"$label edge treatment exceeds section bounds at ${rim_corner_label(ring,i)}; coordinates are unoffset panel XY; reduce its size")
+        }
+        result.push(p)
     }
-    // An inset can pass through collapse and look simple again.
+    let first = 2.0
+    let reason = ""
+    let limit = 0.0
+    // Signed edge length is affine, so positivity at both ends excludes
+    // collapse or reversal at any intermediate offset.
     for i in 0..n {
         let j = (i+1)%n
-        if dot(sub(result[j],result[i]),unit(sub(ring[j],ring[i]))) <= SECTION_EPS {
-            fail problem(line,"edge treatment collapses a section edge; reduce its size")
+        let edge = sub(ring[j],ring[i])
+        let len = length(edge)
+        let after = dot(sub(result[j],result[i]),unit(edge))
+        if after <= SECTION_EPS {
+            let t = (len-SECTION_EPS)/(len-after)
+            if t < first {
+                first = t
+                limit = len/(len-after)
+                reason = "collapses or reverses ${rim_edge_label(ring,i)}"
+            }
         }
     }
-    section_check_ring(result,true,line)?
+    // First self-contact of initially disjoint edges involves an endpoint.
+    // The final ring alone cannot exclude transient crossings.
+    for i in 0..n {
+        let j = (i+1)%n
+        let axis = unit(sub(ring[j],ring[i]))
+        for k in 0..n {
+            if k == i || k == j { continue }
+            let t = rim_vertex_contact(ring[k],result[k],ring[i],ring[j],result[i],result[j],axis)
+            if t < first {
+                first = t
+                limit = t
+                reason = "makes ${rim_corner_label(ring,k)} touch or cross ${rim_edge_label(ring,i)}"
+            }
+        }
+    }
+    if first <= 1.0 {
+        let clearance = std.f64.abs(amount)*limit
+        fail problem(line,"$label edge treatment $reason; coordinates are unoffset panel XY; offset clearance about $clearance mm; reduce edge size")
+    }
+    section_check_ring(result,true,line) catch {
+        Invalid { .. } => fail problem(line,"$label edge treatment leaves a collapsed or crossing section; reduce edge size"),
+    }
     result
 }
 
@@ -47,13 +124,42 @@ priv fn rim_row(r: Rim, cap: f64, direction: f64, expansion: f64, step: u64, ste
     RimRow { fraction,y,v,radial,vertical }
 }
 
+priv fn rim_steps(r: Rim) -> u64 { if r.kind == "fillet" { 6 } else { 1 } }
+
+priv fn rim_point(a: Point, b: Point, fraction: f64) -> Point {
+    if fraction == 1.0 { b } else { add(a,mul(sub(b,a),fraction)) }
+}
+
+priv struct RimSweep { start: Vec<Point>, end: Vec<Point> }
+
+priv fn rim_slice(ring: Vec<Point>, end: Vec<Point>, a: RimRow, b: RimRow, y: f64) -> Vec<Point> {
+    let f = a.fraction+(b.fraction-a.fraction)*((y-a.y)/(b.y-a.y))
+    let result: Vec<Point> = []
+    for i in 0..ring.len() { result.push(rim_point(ring[i],end[i],f)) }
+    result
+}
+
+// Test both ways: the endpoint arriving first can belong to either ring.
+priv fn rim_between(s: RimSweep, t: RimSweep) -> f64 {
+    let first = 2.0
+    for i in 0..s.start.len() {
+        let j = (i+1)%s.start.len()
+        let axis = unit(sub(s.start[j],s.start[i]))
+        for k in 0..t.start.len() {
+            let hit = rim_vertex_contact(t.start[k],t.end[k],s.start[i],s.start[j],s.end[i],s.end[j],axis)
+            first = std.num.min(first,hit)
+        }
+    }
+    first
+}
+
 priv fn rim_pair(mut m: Mesh, ring: Vec<Point>, end: Vec<Point>, row: RimRow, i: u64, u: f64, sign: f64) {
     let j = (i+1)%ring.len()
     let edge = sub(ring[j],ring[i])
     let du = xyz(edge.x,0.0,-edge.y)
     let normal = mul(add(mul(unit(cross(du,UP)),row.radial),mul(UP,row.vertical)),sign)
     for k in [i,j] {
-        let p = if row.fraction == 1.0 { end[k] } else { add(ring[k],mul(sub(end[k],ring[k]),row.fraction)) }
+        let p = rim_point(ring[k],end[k],row.fraction)
         let along = if k == i { u } else { u+length(edge) }
         geo_vertex(mut m,xyz(p.x,row.y,-p.y),normal,along,row.v,sign,du)
     }
@@ -78,10 +184,9 @@ priv fn rim_strip(mut m: Mesh, ring: Vec<Point>, end: Vec<Point>, a: RimRow, b: 
     }
 }
 
-priv fn rim_transition(mut m: Mesh, ring: Vec<Point>, r: Rim, cap: f64, direction: f64, expansion: f64, sign: f64, line: u64) fails { Invalid } {
+priv fn rim_transition(mut m: Mesh, ring: Vec<Point>, end: Vec<Point>, r: Rim, cap: f64, direction: f64, expansion: f64, sign: f64) {
     if r.size == 0.0 { return }
-    let end = rim_offset(ring,expansion*r.size,line)?
-    let steps: u64 = if r.kind == "fillet" { 6 } else { 1 }
+    let steps = rim_steps(r)
     let a = rim_row(r,cap,direction,expansion,0,steps)
     for i in 1..=steps {
         let b = rim_row(r,cap,direction,expansion,i,steps)
@@ -91,16 +196,17 @@ priv fn rim_transition(mut m: Mesh, ring: Vec<Point>, r: Rim, cap: f64, directio
     }
 }
 
-priv fn rim_wall(mut m: Mesh, ring: Vec<Point>, low: f64, high: f64, inside: bool, bottom: Rim, top: Rim, line: u64) fails { Invalid } {
+priv fn rim_wall(mut m: Mesh, ring: Vec<Point>, foot_ring: Vec<Point>, crown_ring: Vec<Point>, low: f64, high: f64, inside: bool,
+    bottom: Rim, top: Rim, label: str, line: u64) fails { Invalid } {
     let start = low+bottom.size
     let stop = high-top.size
-    if stop-start <= SECTION_EPS { fail problem(line,"edge treatments leave no straight wall; reduce edge size or increase height") }
+    if stop-start <= SECTION_EPS { fail problem(line,"$label edge treatments leave no straight wall; reduce edge size or increase height") }
     let sign = if inside { -1.0 } else { 1.0 }
     let a = RimRow { fraction:0.0,y:start,v:start,radial:1.0,vertical:0.0 }
     let b = RimRow { fraction:0.0,y:stop,v:stop,radial:1.0,vertical:0.0 }
     rim_strip(mut m,ring,ring,a,b,sign)
     // A raised join flares at its foot, unlike the underside of stock.
     let foot = if low > 0.0 { 1.0 } else { -1.0 }
-    rim_transition(mut m,ring,bottom,low,-1.0,foot,sign,line)?
-    rim_transition(mut m,ring,top,high,1.0,-sign,sign,line)?
+    rim_transition(mut m,ring,foot_ring,bottom,low,-1.0,foot,sign)
+    rim_transition(mut m,ring,crown_ring,top,high,1.0,-sign,sign)
 }

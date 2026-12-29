@@ -15,14 +15,14 @@ priv struct FeatureLoop {
 
 priv fn feature_panel_shape(args: str, doc: Document, vars: Vec<Binding>, mat: u64, line: u64) -> Shape fails { Invalid } {
     let p = read_panel(args,doc,vars,line)?
-    let s = panel_shape(p,mat,line)?
+    let rings = panel_rings(p,line)?
+    let s = panel_shape(p,rings,mat,line)?
     if !doc.collect_features { return s }
     let axes = Basis { x:RIGHT,y:UP,z:FRONT }
     for side in ["top","bottom"] {
         let top = side == "top"
-        let radius = if top { p.top.size } else { p.bottom.size }
         let y = if top { p.height } else { 0.0 }
-        let points = feature_panel_ring(rim_offset(p.stock,-radius,line)?,y)
+        let points = feature_panel_ring(if top { rings.front[0] } else { rings.back[0] },y)
         let frame = if top { axes.clone() } else { Basis { x:RIGHT,y:mul(UP,-1.0),z:mul(FRONT,-1.0) } }
         s.feature_loops.push(FeatureLoop { op:"panel.stock",name:side.clone(),index:0,points,axes:frame })
     }
@@ -36,7 +36,7 @@ priv fn feature_panel_shape(args: str, doc: Document, vars: Vec<Binding>, mat: u
         let count: u64 = if fields.len() == base { 1 } else { quantity(fields[base],vars,0,line)?.to_u64() }
         for i in 0..count {
             let d = p.details[at]
-            let points = feature_panel_ring(rim_offset(d.ring,d.rim.size,line)?,p.height)
+            let points = feature_panel_ring(section_reverse(rings.front[at+1]),p.height)
             // The mouth identifies the feature; the unexpanded back ring
             // defines the clear channel even when the mouth has a rim treatment.
             let throat = if op == "through" { feature_panel_ring(d.ring,0.0) } else { Vec.new<Point>() }

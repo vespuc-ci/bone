@@ -80,7 +80,7 @@ section cutout = circle 10mm
 part door clay = skin open,2,a,b; through cutout,50mm,50mm
 ```
 
-**Concave edge treatment.** A 0.5 mm fillet on the 3 mm panel fails with exit 2, `E_DOCUMENT` at line 4, “edge treatment requires a convex section without sharp reversals”. The guitar uses separate binding and rounds only the soundhole mouth.
+**Concave edge treatment.** This 3 mm panel supports a 0.5 mm top fillet along both sides of the waist. The corners stay mitered in plan; the quarter round is measured across each edge, not around the plan-view corner. A size that collapses or intersects the offset is rejected, not reduced. The guitar still uses separate binding and rounds only the soundhole mouth.
 
 ```text
 model Probe

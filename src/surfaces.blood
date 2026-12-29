@@ -125,7 +125,9 @@ priv fn assemble(libraries: Libraries, args: Vec<str>, text: str, write: bool)
         return
     }
     let links = material_links(text)?
-    let base = geometry_key(text,if compact { "$style:compact" } else { style.clone() },links)
+    // Revalidate cached panels against continuous rim clearance checks.
+    let geometry_style = if compact { "$style:compact" } else { style.clone() }
+    let base = geometry_key(text,"$geometry_style:panel-rim-2",links)
     let key = if libraries.digest.is_empty() { base.clone() } else { std.enc.hex_32(std.hash.blake3("$base:${libraries.digest}")) }
     let path = std.path.join(opts.cache,"mesh-$key.bin")
     let cache = write && !opts.cache.is_empty()

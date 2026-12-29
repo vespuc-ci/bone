@@ -6,38 +6,97 @@ priv struct Detail { op: str, name: str, ring: Vec<Point>, depth: f64, rim: Rim 
 
 priv struct Panel { stock: Vec<Point>, height: f64, details: Vec<Detail> = [], top: Rim = Rim {}, bottom: Rim = Rim {} }
 
-// Every footprint removes material from the top cap, even a raised join.
-// Only through cuts reach the back. Reserve clearance for deep pockets
-// throughout the bottom transition, not just at the two visible faces.
-priv fn panel_shape(p: Panel, mat: u64, line: u64) -> Shape fails { Invalid } {
-    let h = p.height
-    let front: Vec<Vec<Point>> = [rim_offset(p.stock,-p.top.size,line)?]
-    let back: Vec<Vec<Point>> = [rim_offset(p.stock,-p.bottom.size,line)?]
-    let clearance: Vec<Vec<Point>> = [back[0].clone()]
-    for d in p.details {
-        section_check_ring(d.ring,true,line)?
-        front.push(section_reverse(rim_offset(d.ring,d.rim.size,line)?))
-        if d.op == "through" { back.push(section_reverse(d.ring)) }
-        if d.op == "through" || (d.op == "pocket" && h-d.depth < p.bottom.size) {
-            clearance.push(section_reverse(d.ring))
-        }
-    }
-    validate_section(front,line) catch {
-        Invalid { .. } => fail problem(line,"panel features or edges overlap, nest or leave stock; increase spacing or reduce edge size"),
-    }
-    validate_section(clearance,line) catch {
-        Invalid { .. } => fail problem(line,"panel cuts need clearance at the bottom; move cuts inward or reduce the bottom edge"),
-    }
+// Keep the cap rings as the single source for the walls and feature loops.
+priv struct PanelRings { front: Vec<Vec<Point>>, back: Vec<Vec<Point>> }
 
+priv fn panel_detail(d: Detail, i: u64) -> str { "${d.op} '${d.name}' (feature ${i+1})" }
+
+priv fn panel_clearance(stock: Vec<Point>, cut: Vec<Point>, label: str, side: str, line: u64) fails { Invalid } {
+    if section_rings_contact(stock,cut) || !section_inside(stock,cut[0]) {
+        fail problem(line,"$label touches, crosses or leaves $side stock; move the feature inward or reduce edge size")
+    }
+}
+
+// When a cut mouth reaches into the stock's bottom transition, the two
+// move in opposite directions. Compare the actual affine strips over
+// every common height interval, not just the two cap footprints.
+priv fn panel_lower_overlap(p: Panel, bottom: Vec<Point>, d: Detail, mouth: Vec<Point>, label: str, line: u64) fails { Invalid } {
+    if p.height-d.rim.size >= p.bottom.size { return }
+    let ns = rim_steps(p.bottom)
+    let nd = rim_steps(d.rim)
+    let a = rim_row(p.bottom,0.0,-1.0,-1.0,ns,ns)
+    for i in 0..ns {
+        let b = rim_row(p.bottom,0.0,-1.0,-1.0,ns-i-1,ns)
+        let c = rim_row(d.rim,p.height,1.0,1.0,0,nd)
+        for j in 1..=nd {
+            let e = rim_row(d.rim,p.height,1.0,1.0,j,nd)
+            let lo = std.num.max(a.y,c.y)
+            let hi = std.num.min(b.y,e.y)
+            if lo < hi {
+                let stock = RimSweep { start:rim_slice(p.stock,bottom,a,b,lo),end:rim_slice(p.stock,bottom,a,b,hi) }
+                let cut = RimSweep { start:rim_slice(d.ring,mouth,c,e,lo),end:rim_slice(d.ring,mouth,c,e,hi) }
+                let hit = std.num.min(rim_between(stock,cut),rim_between(cut,stock))
+                if hit <= 1.0 {
+                    let y = lo+(hi-lo)*hit
+                    fail problem(line,"$label rim meets the bottom stock transition near height $y mm; move the feature inward or reduce edge size")
+                }
+            }
+            c = e
+        }
+        a = b
+    }
+}
+
+priv fn panel_rings(p: Panel, line: u64) -> PanelRings fails { Invalid } {
+    if p.height-p.top.size-p.bottom.size <= SECTION_EPS {
+        fail problem(line,"stock edge treatments leave no straight wall; reduce edge size or increase height")
+    }
+    let front: Vec<Vec<Point>> = [rim_offset(p.stock,-p.top.size,"top stock",line)?]
+    let back: Vec<Vec<Point>> = [rim_offset(p.stock,-p.bottom.size,"bottom stock",line)?]
+    // Once each signed sweep is simple, the rings are nested: stock
+    // shrinks and the features expand toward the front cap. Its narrowest
+    // stock and widest footprints bound all intermediate top-side rings.
+    for i in 0..p.details.len() {
+        let d = p.details[i]
+        let label = panel_detail(d,i)
+        if d.depth-d.rim.size <= SECTION_EPS {
+            fail problem(line,"$label edge treatments leave no straight wall; reduce edge size or increase height")
+        }
+        section_check_ring(d.ring,true,line)?
+        let mouth = rim_offset(d.ring,d.rim.size,label,line)?
+        panel_clearance(front[0],mouth,label,"top",line)?
+        for j in 1..front.len() {
+            let other = front[j]
+            if section_rings_contact(other,mouth) || section_inside(other,mouth[0]) || section_inside(mouth,other[0]) {
+                let neighbor = panel_detail(p.details[j-1],j-1)
+                fail problem(line,"$label and $neighbor overlap, touch or nest at the top; increase spacing or reduce edge size")
+            }
+        }
+        if d.op == "through" || (d.op == "pocket" && p.height-d.depth < p.bottom.size) {
+            // Preserve the conservative bottom-cap clearance for deep pockets.
+            panel_clearance(back[0],d.ring,label,"bottom",line)?
+            panel_lower_overlap(p,back[0],d,mouth,label,line)?
+        }
+        front.push(section_reverse(mouth))
+        if d.op == "through" { back.push(section_reverse(d.ring)) }
+    }
+    PanelRings { front,back }
+}
+
+priv fn panel_shape(p: Panel, rings: PanelRings, mat: u64, line: u64) -> Shape fails { Invalid } {
+    let h = p.height
     let m = Mesh { points:[],normals:[],indices:[],uv:[],tangents:[],material:mat }
-    rim_wall(mut m,p.stock,0.0,h,false,p.bottom,p.top,line)?
-    section_cap(mut m,CrossSection { rings:move front,line },level_frame(h,h),1.0,line)?
-    section_cap(mut m,CrossSection { rings:move back,line },level_frame(0.0,0.0),-1.0,line)?
-    for d in p.details {
+    rim_wall(mut m,p.stock,rings.back[0],rings.front[0],0.0,h,false,p.bottom,p.top,"stock",line)?
+    section_cap(mut m,CrossSection { rings:rings.front.clone(),line },level_frame(h,h),1.0,line)?
+    section_cap(mut m,CrossSection { rings:rings.back.clone(),line },level_frame(0.0,0.0),-1.0,line)?
+    for i in 0..p.details.len() {
+        let d = p.details[i]
         let raised = d.op == "join"
         let end = if raised { h+d.depth } else { h-d.depth }
-        if raised { rim_wall(mut m,d.ring,h,end,false,d.rim,Rim {},line)? }
-        else { rim_wall(mut m,d.ring,end,h,true,Rim {},d.rim,line)? }
+        let mouth = section_reverse(rings.front[i+1])
+        let label = panel_detail(d,i)
+        if raised { rim_wall(mut m,d.ring,mouth,d.ring,h,end,false,d.rim,Rim {},label,line)? }
+        else { rim_wall(mut m,d.ring,d.ring,mouth,end,h,true,Rim {},d.rim,label,line)? }
         if d.op != "through" {
             let cap = CrossSection { rings:[d.ring.clone()],line }
             section_cap(mut m,cap,level_frame(end,end),1.0,line)?
