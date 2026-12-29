@@ -17,6 +17,8 @@ priv struct Document {
     collect_features: bool = false, feature_loops: Map<str,Vec<FeatureLoop>> = Map.new(),
     patches: Map<str,Patch> = Map.new(),
     frames: Vec<Frame> = [], owners: Map<str,str> = Map.new(),
+    // Placement reference before it is collapsed to the exported parent.
+    attachment_keys: Map<str,str> = Map.new(),
     library: str = "", import_line: u64 = 0, imported: Set<str> = Set.new(),
     picks: Vec<Pick> = [], links: Vec<MaterialLink> = [],
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
@@ -488,6 +490,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
     let pivot = offset
     let parent = Basis { x:RIGHT,y:UP,z:FRONT }
     let parent_id = ""
+    let attachment_key = ""
     let attached = false
     let seen: Set<str> = Set.new()
     let faces: Vec<str> = []
@@ -497,6 +500,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         let .Some(frame) = doc.endpoints.get_view(m.key) else { fail problem(line,"missing member frame") }
         parent = frame.to_owned()
         parent_id = doc.owners.lookup(m.key) ?? fail problem(line,"missing parent frame")
+        attachment_key = m.key.clone()
         target = add(point_ref(m.key,doc.vars,line)?,transform(parent,m.at))
         rotation = m.rotation
         attached = true
@@ -524,6 +528,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
                 let .Some(frame) = doc.endpoints.get_view(key) else { fail missing_attachment(doc,op,key,line) }
                 parent = frame.to_owned()
                 parent_id = doc.owners.lookup(key) ?? fail problem(line,"missing frame owner")
+                attachment_key = key.clone()
                 target = point_ref(key,doc.vars,line)?
                 if comma < arg.len() {
                     let delta = triple(arg[comma+1..arg.len()],doc.vars,1,line)?
@@ -536,6 +541,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
                 if op == "on" {
                     let .Some(frame) = doc.faces.get_view(arg) else { fail problem(line,"on requires a named face, got '$arg'") }
                     parent_id = doc.owners.lookup(arg) ?? fail problem(line,"missing face owner")
+                    attachment_key = arg.clone()
                     parent = frame.to_owned()
                 }
             }
@@ -599,6 +605,9 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
             shift = sub(origin,transform(b,s.start))
         } else if op == "snap" {
             shift = sub(point_ref(value,doc.vars,line)?,transform(b,s.start))
+            // Snap elsewhere replaces the attachment position without
+            // changing the exported parent. That parent no longer proves a ride.
+            if value.trim() != attachment_key { attachment_key = "" }
         } else {
             shift = add(shift,triple(value,doc.vars,1,line)?)
         }
@@ -623,6 +632,7 @@ priv fn place_shape(mut doc: Document, move s: Shape, name: str, mat: u64, claus
         Basis { x:transform(b,volume.basis.x),y:transform(b,volume.basis.y),z:transform(b,volume.basis.z) }
     } else { b.clone() }
     record_frame(mut doc,name,parent_id,start,axes,if s.virtual { "frame" } else { "part" },line)?
+    if !attachment_key.is_empty() { doc.attachment_keys.insert(name.clone(),move attachment_key) }
     bind_point(mut doc.vars,"${name}.start",start)
     bind_point(mut doc.vars,"${name}.end",add(transform(b,s.end),shift))
     for suffix in ["start","end"] {

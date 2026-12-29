@@ -1,0 +1,15 @@
+# Edit-intent fixture: two shared antenna assemblies and physical keypad.
+model Signal
+paint shell = 0.18,0.22,0.25,0.1,0.5
+paint metal = 0.7,0.72,0.74,0.7,0.3
+paint dark = 0.03,0.04,0.05
+paint glass = 0.08,0.3,0.45,0.1,0.2
+param antennaHeight = 75mm
+component antenna = cylinder 3mm,antennaHeight,1mm
+member tip metal = cylinder 6mm,8mm,1mm | at 0mm,antennaHeight,0mm
+part body shell = box 160mm,100mm,38mm,4mm
+part left metal = antenna | at -55mm,100mm,0mm
+part right metal = antenna | at 55mm,100mm,0mm
+part keypad dark = box 48mm,38mm,2mm,0mm | at 0mm,31mm,20mm
+part keys metal = box 6mm,6mm,1mm,0mm | at -12mm,31mm,21.5mm | linear 3,12mm,0mm,0mm
+part keysRow metal = box 6mm,6mm,1mm,0mm | at -12mm,63mm,21.5mm | linear 3,12mm,0mm,0mm
