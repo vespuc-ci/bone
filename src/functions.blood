@@ -1,0 +1,277 @@
+namespace bone
+
+priv const FUNCTION_WORK: u64 = 1048576
+priv const FUNCTION_VERTICES: u64 = 4096
+priv const FUNCTION_SLOTS: u64 = 16384
+priv const FUNCTION_DEPTH: u64 = 16
+
+@derive(Copy)
+priv struct FunctionBudget {
+    work: u64 = FUNCTION_WORK, vertices: u64 = FUNCTION_VERTICES, slots: u64 = FUNCTION_SLOTS
+}
+
+priv struct FunctionExpr { text: str = "", names: u64 = 0 }
+priv struct FunctionArg { name: str, kind: u64 }
+priv struct FunctionLet { arg: FunctionArg, exprs: Vec<FunctionExpr> }
+priv struct SectionFunction {
+    name: str, line: u64, scope: u64, bytes: u64, formals: Vec<FunctionArg> = [],
+    locals: Vec<FunctionLet> = [], setup: u64 = 0, index: str = "", count: FunctionExpr = FunctionExpr {},
+    target: u64 = 0, args: Vec<FunctionExpr> = []
+}
+priv struct SectionFunctions {
+    ids: Map<str,u64> = Map.new(), defs: Vec<SectionFunction> = [], budget: FunctionBudget = FunctionBudget {}
+}
+
+priv fn function_spend(mut left: u64, each: u64, count: u64, label: str, cap: u64, line: u64) fails { Invalid } {
+    if count != 0 && each > left/count { fail problem(line,"section function $label budget exceeded (maximum $cap)") }
+    left -= each*count
+}
+
+priv fn function_arg(text: str, line: u64) -> FunctionArg fails { Invalid } {
+    let fields = text.split(":")
+    if fields.len() != 2 { fail problem(line,"expected name:scalar, name:length or name:angle") }
+    identifier(fields[0],line)?
+    let kind: u64 = match fields[1] {
+        "scalar" => 0,
+        "length" => 1,
+        "angle" => 2,
+        _ => fail problem(line,"unknown function quantity kind '${fields[1]}'"),
+    }
+    FunctionArg { name:fields[0].clone(),kind }
+}
+
+priv fn function_expr(text: str, line: u64) -> FunctionExpr fails { Invalid } {
+    let clean = text.trim()
+    if clean.is_empty() || clean.len() > EXPR_MAX_LEN { fail problem(line,"function expression needs 1..$EXPR_MAX_LEN bytes") }
+    let names: u64 = 0
+    for i in 0..clean.len() {
+        if expr_is_ident_start(clean.byte(i)) && (i == 0 || !expr_is_ident_char(clean.byte(i-1))) { names += 1 }
+    }
+    FunctionExpr { text:move clean,names }
+}
+
+// A literal polygon always has ':', and circle/rounded require whitespace.
+priv fn function_open(text: str) -> u64 {
+    if text.is_empty() || !expr_is_ident_start(text.byte(0)) { return 0 }
+    let at: u64 = 1
+    while at < text.len() && expr_is_ident_char(text.byte(at)) { at += 1 }
+    if at < text.len() && text.byte(at) == 40 { return at }
+    0
+}
+
+priv fn function_actuals(text: str, open: u64, line: u64) -> Vec<FunctionExpr> fails { Invalid } {
+    if open == 0 || !text.ends_with(")") { fail problem(line,"expected name(arguments)") }
+    let inside = text[open+1..text.len()-1].trim()
+    let result: Vec<FunctionExpr> = []
+    if !inside.is_empty() {
+        for field in section_args(inside,line)? { result.push(function_expr(field,line)?) }
+    }
+    result
+}
+
+priv fn define_function(mut functions: SectionFunctions, head: Vec<str>, body: str, scope: u64, line: u64) fails { Invalid } {
+    let n = head.len()
+    if n < 4 || head[n-2] != "->" || head[n-1] != "section" {
+        fail problem(line,"expected function name [name:kind ...] -> section = body")
+    }
+    let def = SectionFunction { name:head[1].clone(),line,scope,bytes:body.len() }
+    for i in 2..n-2 {
+        let arg = function_arg(head[i],line)?
+        for prior in def.formals {
+            if prior.name == arg.name { fail problem(line,"duplicate formal '${arg.name}'") }
+        }
+        def.formals.push(move arg)
+    }
+    let stages = body.split(";")
+    let last = stages.len()-1
+    for i in 0..last {
+        let (op,rest) = command(stages[i])
+        let (arg,text) = command(rest)
+        if op == "let" {
+            let local = function_arg(arg,line)?
+            let exprs = if text.starts_with("ifpos(") {
+                let parts = function_actuals(text,5,line)?
+                if parts.len() != 3 { fail problem(line,"ifpos expects test, positive, otherwise") }
+                move parts
+            } else {
+                let single: Vec<FunctionExpr> = [function_expr(text,line)?]
+                move single
+            }
+            def.locals.push(FunctionLet { arg:move local,exprs:move exprs })
+        } else if op == "for" && def.index.is_empty() {
+            identifier(arg,line)?
+            let (keyword,expr) = command(text)
+            if keyword != "in" { fail problem(line,"expected for name in count") }
+            def.index = move arg
+            def.count = function_expr(expr,line)?
+            def.setup = def.locals.len()
+        } else { fail problem(line,"expected let or a single for stage") }
+    }
+    let tail = stages[last].trim()
+    if def.index.is_empty() {
+        def.setup = def.locals.len()
+        let open = function_open(tail)
+        def.args = function_actuals(tail,open,line)?
+        let target = tail[0..open]
+        // Self references are kept only to diagnose the attempted call. Every
+        // other resolved edge points backwards, so indirect cycles cannot form.
+        def.target = if target == def.name { functions.defs.len() }
+            else { functions.ids.lookup(target) ?? fail problem(line,"'${def.name}' calls '$target': define the target before use") }
+    } else {
+        let (op,term) = command(tail)
+        let open = function_open(term)
+        let name = term[0..open]
+        if op != "yield" || (name != "vec" && name != "rotate") { fail problem(line,"expected yield vec(x,y) or yield rotate(x,y,angle)") }
+        def.args = function_actuals(term,open,line)?
+        if def.args.len() != (if name == "vec" { 2 } else { 3 }) { fail problem(line,"wrong number of vector operands") }
+    }
+    functions.ids.insert(def.name.clone(),functions.defs.len())
+    functions.defs.push(move def)
+}
+
+// Each expression may scan its entire visible scope once per potential name.
+// Document and frame limits bound the number of visible bindings. Each sum
+// below covers at most one 2048-byte declaration, before loop multiplication.
+priv fn function_work(exprs: Vec<FunctionExpr>, visible: u64) -> u64 {
+    let work: u64 = 0
+    for e in exprs { work += e.text.len() + e.names*visible }
+    work
+}
+
+priv fn function_value(e: FunctionExpr, kind: u64, vars: [Binding], lexical: [Binding], line: u64) -> Qty fails { Invalid } {
+    let q = scoped_expression(e.text,vars,lexical,line)?
+    if q.kind != kind { fail problem(line,"expected ${expr_kind_label(kind)}, got ${expr_kind_label(q.kind)} in '${e.text}'") }
+    q
+}
+
+priv fn function_local(local: FunctionLet, vars: [Binding], lexical: [Binding], line: u64) -> Qty fails { Invalid } {
+    let chosen: u64 = if local.exprs.len() == 1 { 0 }
+        else if function_value(local.exprs[0],0,vars,lexical,line)?.value > 0.0 { 1 } else { 2 }
+    function_value(local.exprs[chosen],local.arg.kind,vars,lexical,line)?
+}
+
+priv fn function_point(args: Vec<FunctionExpr>, vars: [Binding], lexical: [Binding], line: u64) -> Point fails { Invalid } {
+    let x = function_value(args[0],1,vars,lexical,line)?.value
+    let y = function_value(args[1],1,vars,lexical,line)?.value
+    if args.len() == 2 { return xyz(x,y,0.0) }
+    let rad = function_value(args[2],2,vars,lexical,line)?.value * EXPR_DEG_TO_RAD
+    let c = std.f64.cos(rad)
+    let s = std.f64.sin(rad)
+    let rx = expr_checked(Qty { value:x*c-y*s,kind:1 },line)?
+    let ry = expr_checked(Qty { value:x*s+y*c,kind:1 },line)?
+    xyz(rx.value,ry.value,0.0)
+}
+
+priv fn function_trace(def: SectionFunction, move e: Invalid) -> Invalid {
+    let d = (move e.detail) ?? Diagnostic { line:def.line }
+    if !d.definition_id.starts_with("function:") { d.definition_id = "function:${def.name}" }
+    Invalid { code:"E_FUNCTION",message:"'${def.name}' (definition line ${def.line}): ${e.message}",detail:.Some(move d) }
+}
+
+priv fn invoke_function(defs: Vec<SectionFunction>, id: u64, actuals: Vec<FunctionExpr>, caller: [Binding], caller_scope: [Binding],
+    globals: [Binding], mut budget: FunctionBudget, depth: u64, call_line: u64, outer_line: u64) -> CrossSection fails { Invalid } {
+    let def = defs[id]
+    run_function(defs,id,actuals,caller,caller_scope,globals,mut budget,depth,call_line,outer_line) catch {
+        e => fail function_trace(def,move e),
+    }
+}
+
+priv fn run_function(defs: Vec<SectionFunction>, id: u64, actuals: Vec<FunctionExpr>, caller: [Binding], caller_scope: [Binding],
+    globals: [Binding], mut budget: FunctionBudget, depth: u64, call_line: u64, outer_line: u64) -> CrossSection fails { Invalid } {
+    let def = defs[id]
+    let line = def.line
+    let formals = def.formals.len()
+    if depth > FUNCTION_DEPTH { fail problem(line,"section function call depth exceeds $FUNCTION_DEPTH") }
+    if def.index.is_empty() && def.target == id { fail problem(line,"section function recursion (cycle)") }
+    if actuals.len() != formals { fail problem(call_line,"expected $formals arguments to '${def.name}', got ${actuals.len()}") }
+
+    let scalar_slots = formals+def.locals.len()
+    let ring = !def.index.is_empty()
+    let frame_slots = scalar_slots + (if ring { 1 } else { 0 })
+    let iteration_slots = def.locals.len()-def.setup+2
+    let fixed_slots = if ring { frame_slots+1 } else { frame_slots }
+    let fixed_work = def.bytes + function_work(actuals,caller.len()+caller_scope.len())
+    for i in 0..def.setup { fixed_work += function_work(def.locals[i].exprs,def.scope+formals+i) }
+    fixed_work += def.count.text.len() + def.count.names*(def.scope+formals+def.setup)
+    function_spend(mut budget.work,fixed_work,1,"work",FUNCTION_WORK,line)?
+    // Allocate all names/slots once. The initial reserve includes one full
+    // iteration for rings; the remaining iterations are charged after count.
+    function_spend(mut budget.slots,fixed_slots,1,"temporary slots",FUNCTION_SLOTS,line)?
+    let frame = Vec.with_capacity<Binding>(frame_slots)
+    for i in 0..formals {
+        let arg = def.formals[i]
+        let amount = function_value(actuals[i],arg.kind,caller,caller_scope,call_line)?
+        frame.push(Binding { name:arg.name.clone(),amount })
+    }
+    let lexical = globals[0..def.scope]
+    for i in 0..def.setup {
+        let local = def.locals[i]
+        let amount = function_local(local,frame,lexical,line)?
+        frame.push(Binding { name:local.arg.name.clone(),amount })
+    }
+    if !ring {
+        return invoke_function(defs,def.target,def.args,frame,lexical,globals,mut budget,depth+1,line,outer_line)?
+    }
+
+    let numeric = function_value(def.count,0,frame,lexical,line)?.value
+    if numeric < 3.0 || numeric > SECTION_VERTICES.to_f64() || std.f64.floor(numeric) != numeric {
+        fail problem(line,"loop count must be an integer scalar in 3..$SECTION_VERTICES; checked before conversion")
+    }
+    let count = numeric.to_u64()
+    let loop_work = function_work(def.args,def.scope+frame_slots)
+    for i in def.setup..def.locals.len() { loop_work += function_work(def.locals[i].exprs,def.scope+formals+i+1) }
+    function_spend(mut budget.work,loop_work,count,"work",FUNCTION_WORK,line)?
+    function_spend(mut budget.vertices,1,count,"generated vertices",FUNCTION_VERTICES,line)?
+    function_spend(mut budget.slots,iteration_slots,count-1,"temporary slots",FUNCTION_SLOTS,line)?
+
+    let counter = frame.len()
+    let zero = Qty { value:0.0,kind:0 }
+    frame.push(Binding { name:def.index.clone(),amount:zero })
+    for i in def.setup..def.locals.len() {
+        frame.push(Binding { name:def.locals[i].arg.name.clone(),amount:zero })
+    }
+    let points = Vec.with_capacity<Point>(count)
+    for k in 0..count {
+        frame[counter].amount.value = k.to_f64()
+        for i in def.setup..def.locals.len() {
+            let at = formals+i+1
+            let amount = function_local(def.locals[i],frame.view_of()[0..at],lexical,line)?
+            frame[at].amount = amount
+        }
+        points.push(function_point(def.args,frame,lexical,line)?)
+    }
+    // Normalize in place and preserve vertex 0, the correspondence seam.
+    if section_area2(points) < 0.0 {
+        for i in 1..(count+1)/2 {
+            let j = count-i
+            let a = points[i]
+            points[i] = points[j]
+            points[j] = a
+        }
+    }
+    let rings: Vec<Vec<Point>> = [move points]
+    validate_section(rings,line)?
+    CrossSection { rings:move rings,line:outer_line }
+}
+
+priv fn read_function_section(mut functions: SectionFunctions, text: str, vars: Vec<Binding>, line: u64) -> CrossSection fails { Invalid } {
+    let open = function_open(text)
+    if open == 0 || text.contains(":") || text.contains("|") { return read_section(text,vars,line)? }
+    let name = text[0..open]
+    let id = functions.ids.lookup(name) ?? fail problem(line,"unknown section function '$name'; define it before use")
+    let def = functions.defs[id]
+    let result = try {
+        let actuals = try {
+            function_spend(mut functions.budget.work,text.len(),1,"work",FUNCTION_WORK,line)?
+            function_actuals(text,open,line)?
+        } catch { e => fail function_trace(def,move e) }
+        invoke_function(functions.defs,id,actuals,vars,[],vars,mut functions.budget,1,line,line)?
+    } catch {
+        Invalid { code,message,detail } => {
+            let d = detail ?? Diagnostic { line }
+            d.line = line
+            fail Invalid { code,message:"line $line: section call: $message",detail:.Some(move d) }
+        },
+    }
+    result
+}

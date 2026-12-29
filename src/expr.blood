@@ -83,13 +83,16 @@ priv fn expr_peek(p: ExprCursor) -> u8 {
     if p.pos < p.text.len() { p.text.byte(p.pos) } else { 0 }
 }
 
-priv fn expr_lookup(vars: Vec<Binding>, name: str, line: u64) -> Qty fails { Invalid } {
-    if vars.is_empty() { fail expr_error(line, "unknown name '$name'") }
+priv fn expr_find(vars: [Binding], name: str) -> Option<Qty> {
     for i in 0..vars.len() {
         let j = vars.len() - 1 - i
-        if vars[j].name == name { return vars[j].amount }
+        if vars[j].name == name { return .Some(vars[j].amount) }
     }
-    fail expr_error(line, "unknown name '$name'")
+    .None
+}
+
+priv fn expr_lookup(vars: Vec<Binding>, name: str, line: u64) -> Qty fails { Invalid } {
+    expr_find(vars,name) ?? fail expr_error(line, "unknown name '$name'")
 }
 
 priv fn expr_addsub(a: Qty, b: Qty, subtract: bool, line: u64) -> Qty fails { Invalid } {
@@ -167,7 +170,7 @@ priv fn expr_seeded(arg: Qty, line: u64) -> Qty fails { Invalid } {
     Qty { value: sample.to_f64() / scale.to_f64(), kind: 0 }
 }
 
-priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+priv fn expr_named(mut p: ExprCursor, vars: [Binding], lexical: [Binding], depth: u64) -> Qty fails { Invalid } {
     let start = p.pos
     p.pos += 1
     while p.pos < p.text.len() && expr_is_ident_char(p.text.byte(p.pos)) { p.pos += 1 }
@@ -183,7 +186,7 @@ priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fai
         expr_skip_ws(mut p)
         if expr_peek(p) == 40 {
             p.pos += 1
-            let arg = expr_sum(mut p, vars, depth + 1)?
+            let arg = expr_scoped_sum(mut p, vars, lexical, depth + 1)?
             expr_skip_ws(mut p)
             if expr_peek(p) != 41 { fail expr_error(p.line, "expected ')' after $name argument") }
             p.pos += 1
@@ -194,10 +197,11 @@ priv fn expr_named(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fai
             return expr_checked(Qty { value: v, kind: 0 }, p.line)?
         }
     }
-    return expr_lookup(vars, name, p.line)?
+    if expr_find(vars,name) is .Some(q) { return q }
+    expr_find(lexical,name) ?? fail expr_error(p.line, "unknown name '$name'")
 }
 
-priv fn expr_primary(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+priv fn expr_primary(mut p: ExprCursor, vars: [Binding], lexical: [Binding], depth: u64) -> Qty fails { Invalid } {
     if depth > EXPR_MAX_DEPTH {
         fail expr_error(p.line, "expression nesting too deep (maximum $EXPR_MAX_DEPTH)")
     }
@@ -205,10 +209,10 @@ priv fn expr_primary(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty f
     if p.pos >= p.text.len() { fail expr_error(p.line, "unexpected end of expression") }
     let c = p.text.byte(p.pos)
     if expr_is_digit(c) || c == 46 { return expr_number(mut p)? }
-    if expr_is_ident_start(c) { return expr_named(mut p, vars, depth)? }
+    if expr_is_ident_start(c) { return expr_named(mut p, vars, lexical, depth)? }
     if c == 40 {
         p.pos += 1
-        let inner = expr_sum(mut p, vars, depth + 1)?
+        let inner = expr_scoped_sum(mut p, vars, lexical, depth + 1)?
         expr_skip_ws(mut p)
         if expr_peek(p) != 41 { fail expr_error(p.line, "expected ')'") }
         p.pos += 1
@@ -217,7 +221,7 @@ priv fn expr_primary(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty f
     fail expr_error(p.line, "unexpected character in expression")
 }
 
-priv fn expr_factor(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
+priv fn expr_factor(mut p: ExprCursor, vars: [Binding], lexical: [Binding], depth: u64) -> Qty fails { Invalid } {
     if depth > EXPR_MAX_DEPTH {
         fail expr_error(p.line, "expression nesting too deep (maximum $EXPR_MAX_DEPTH)")
     }
@@ -225,43 +229,51 @@ priv fn expr_factor(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fa
     let c = expr_peek(p)
     if c == 43 || c == 45 {
         p.pos += 1
-        let inner = expr_factor(mut p, vars, depth + 1)?
+        let inner = expr_factor(mut p, vars, lexical, depth + 1)?
         if c == 45 { return expr_checked(Qty { value: -inner.value, kind: inner.kind }, p.line)? }
         return inner
     }
-    return expr_primary(mut p, vars, depth)?
+    return expr_primary(mut p, vars, lexical, depth)?
 }
 
-priv fn expr_term(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
-    let lhs = expr_factor(mut p, vars, depth)?
+priv fn expr_term(mut p: ExprCursor, vars: [Binding], lexical: [Binding], depth: u64) -> Qty fails { Invalid } {
+    let lhs = expr_factor(mut p, vars, lexical, depth)?
     while true {
         expr_skip_ws(mut p)
         let c = expr_peek(p)
         if c != 42 && c != 47 { break }
         p.pos += 1
-        let rhs = expr_factor(mut p, vars, depth)?
+        let rhs = expr_factor(mut p, vars, lexical, depth)?
         lhs = expr_muldiv(lhs, rhs, c == 47, p.line)?
     }
     lhs
 }
 
 priv fn expr_sum(mut p: ExprCursor, vars: Vec<Binding>, depth: u64) -> Qty fails { Invalid } {
-    let lhs = expr_term(mut p, vars, depth)?
+    expr_scoped_sum(mut p,vars,[],depth)?
+}
+
+priv fn expr_scoped_sum(mut p: ExprCursor, vars: [Binding], lexical: [Binding], depth: u64) -> Qty fails { Invalid } {
+    let lhs = expr_term(mut p, vars, lexical, depth)?
     while true {
         expr_skip_ws(mut p)
         let c = expr_peek(p)
         if c != 43 && c != 45 { break }
         p.pos += 1
-        let rhs = expr_term(mut p, vars, depth)?
+        let rhs = expr_term(mut p, vars, lexical, depth)?
         lhs = expr_addsub(lhs, rhs, c == 45, p.line)?
     }
     lhs
 }
 
 priv fn expression(text: str, vars: Vec<Binding>, line: u64) -> Qty fails { Invalid } {
+    scoped_expression(text,vars,[],line)?
+}
+
+priv fn scoped_expression(text: str, vars: [Binding], lexical: [Binding], line: u64) -> Qty fails { Invalid } {
     if text.len() > EXPR_MAX_LEN { fail expr_error(line, "expression exceeds $EXPR_MAX_LEN bytes") }
     let p = ExprCursor { text: text.clone(), line, pos: 0 }
-    let result = expr_sum(mut p, vars, 0)?
+    let result = expr_scoped_sum(mut p, vars, lexical, 0)?
     expr_skip_ws(mut p)
     if p.pos != p.text.len() { fail expr_error(line, "unexpected trailing characters") }
     let checked_result = expr_checked(result, line)?

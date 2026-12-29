@@ -19,6 +19,7 @@ priv struct Document {
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
     sections: Map<str,CrossSection> = Map.new(), paths: Map<str,Rail> = Map.new(),
+    functions: SectionFunctions = SectionFunctions {},
     faces: Map<str,Basis>, rows: Map<str,ControlRow> = Map.new(),
     endpoints: Map<str,Basis> = Map.new(),
     controls: Map<str,str> = Map.new(),
@@ -861,8 +862,10 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
     } else if op == "row" && h.len() == 2 {
         let control = control_row(body,doc,line)?
         doc.rows.insert(name.clone(),move control)
+    } else if op == "function" {
+        define_function(mut doc.functions,h,body,doc.vars.len(),line)?
     } else if op == "section" && h.len() == 2 {
-        let s = read_section(body,doc.vars,line)?
+        let s = read_function_section(mut doc.functions,body,doc.vars,line)?
         doc.sections.insert(name.clone(),move s)
     } else if op == "path" && h.len() == 2 {
         let rail = read_path(body,doc.vars,line)?
