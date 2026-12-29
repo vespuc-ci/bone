@@ -1,0 +1,20 @@
+# Open-sided pleated task-light shade. The rear frame carries both selvages.
+model Selvedge
+control rise = 140mm
+range rise = 112mm,180mm
+param brass = 0.48
+style A brass = 0.25
+paint frameMetal = brass,brass*0.58,brass*0.25,0.68,0.4
+paint linen = 0.71,0.47,0.27,0,0.82
+
+part mount frameMetal = frame
+part left frameMetal = cylinder 5mm,rise,0mm | follow mount.start,-110mm,0mm,-22mm
+part right frameMetal = cylinder 5mm,rise,0mm | follow mount.start,110mm,0mm,-22mm
+part lower frameMetal = box 220mm,4mm,5mm,0mm | follow mount.start,0mm,3mm,-22mm
+part upper frameMetal = box 220mm,4mm,5mm,0mm | follow mount.start,0mm,rise-7mm,-22mm
+part cloth linen = pleat 256mm,rise,220mm,4,10mm,0mm,0,17 | follow mount.start | pin lowLeft 0,0.16 | pin highLeft 0,0.84 | pin lowRight 1,0.16 | pin highRight 1,0.84
+# Each rivet starts on a surface pin and seats into the rear upright.
+part lowLeft frameMetal = cylinder 2.5mm,9mm,0mm | follow cloth.lowLeft | rotate 180deg,0deg,0deg
+part highLeft frameMetal = cylinder 2.5mm,9mm,0mm | follow cloth.highLeft | rotate 180deg,0deg,0deg
+part lowRight frameMetal = cylinder 2.5mm,9mm,0mm | follow cloth.lowRight | rotate 180deg,0deg,0deg
+part highRight frameMetal = cylinder 2.5mm,9mm,0mm | follow cloth.highRight | rotate 180deg,0deg,0deg

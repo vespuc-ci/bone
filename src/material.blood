@@ -120,7 +120,8 @@ priv fn surface_maps(wood: bool, simple: bool, neutral: bool) -> Maps {
         normal.push_byte(0)
         for x in 0..n {
             let du = heights[n*y+(x+n-1)%n]-heights[n*y+(x+1)%n]
-            let dv = heights[n*((y+n-1)%n)+x]-heights[n*((y+1)%n)+x]
+            // Green is downhill along decreasing glTF V, opposite increasing PNG rows.
+            let dv = heights[n*((y+1)%n)+x]-heights[n*((y+n-1)%n)+x]
             let t = unit(xyz(du*size/(2.0*dx),dv*size/(2.0*dy),1.0))
             normal.push_byte(quantize(0.5+0.5*t.x))
             normal.push_byte(quantize(0.5+0.5*t.y))

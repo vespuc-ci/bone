@@ -56,9 +56,9 @@ priv fn glb_attributes(mut buf: Buffer, mesh: Mesh, frame: Frame) -> u64 {
     for i in 0..v {
         let tangent = mesh.tangents[i]
         pack(mut buf.data,xyz(dot(tangent,b.x),dot(tangent,b.y),dot(tangent,b.z)))
-        // finish_mesh compensated the world reflection. Restore the local
-        // handedness because the reflected node matrix compensates it again.
-        let sign = if reflected { -mesh.uv[i].sign } else { mesh.uv[i].sign }
+        // Mesh parity describes increasing V in world space. Convert to
+        // node-local parity and point glTF's green axis toward decreasing V.
+        let sign = if reflected { mesh.uv[i].sign } else { -mesh.uv[i].sign }
         buf.data.push_u32_le(sign.to_f32().to_bits())
     }
     if mesh.topology is .Some(t) {
@@ -267,7 +267,8 @@ priv fn packed_axis(data: [u8], at: u64) -> Point {
 }
 
 // Fiber wood grows along V. Rotate the physical chart to (-v,u), including
-// its normal-map frame. A quarter turn preserves tangent handedness.
+// its normal-map frame. The new +U is the old green axis (-V); a quarter
+// turn preserves handedness.
 priv fn turn_grain(mut data: std.bytes.Bytes, r: UvRange, i: u64) {
     let uv = r.offset+8*i
     let u = std.bytes.load_u32_le(data.view_of(),uv)
@@ -277,7 +278,7 @@ priv fn turn_grain(mut data: std.bytes.Bytes, r: UvRange, i: u64) {
     let at = r.offset+8*r.count+16*i
     let n = packed_axis(data.view_of(),r.offset-12*r.count+12*i)
     let t = packed_axis(data.view_of(),at)
-    let du = mul(cross(n,t),-packed_float(data.view_of(),at+12))
+    let du = mul(cross(n,t),packed_float(data.view_of(),at+12))
     data.put_u32_le(at,du.x.to_f32().to_bits())
     data.put_u32_le(at+4,du.y.to_f32().to_bits())
     data.put_u32_le(at+8,du.z.to_f32().to_bits())
