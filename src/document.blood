@@ -18,6 +18,7 @@ priv struct Document {
     picks: Vec<Pick> = [], links: Vec<MaterialLink> = [],
     vars: Vec<Binding>, paints: Vec<Paint>, parts: Vec<Part>,
     profiles: Map<str,Profile>, recipes: Map<str,Recipe>, names: Set<str>,
+    name_origins: Map<str,str> = Map.new(),
     contours: Map<str,Contour>, curves: Map<str,Meridian>,
     sections: Map<str,CrossSection> = Map.new(), paths: Map<str,Rail> = Map.new(),
     functions: SectionFunctions = SectionFunctions {},
@@ -837,7 +838,12 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         if name.len() > 96 { fail problem(line,"part name too long") }
         for token in name.split(".") { identifier(token,line)? }
     } else { identifier(name,line)? }
-    if !doc.names.insert(name.clone()) { fail problem(line,"duplicate name '$name'") }
+    if !doc.names.insert(name.clone()) {
+        let prior = doc.name_origins.lookup(name) ?? "an earlier generated name"
+        fail problem(line,"duplicate name '$name'; first defined at $prior")
+    }
+    let origin = if doc.library.is_empty() { "model line $line" } else { "${doc.library}:$line" }
+    doc.name_origins.insert(name.clone(),move origin)
     if op == "preset" && h.len() == 2 {
         define_preset(mut doc,name,body,line)?
     } else if (op == "param" || op == "control" || op == "derive") && h.len() == 2 {
@@ -866,7 +872,7 @@ priv fn declaration(mut doc: Document, row: str, line: u64, end: u64) fails { In
         let control = control_row(body,doc,line)?
         doc.rows.insert(name.clone(),move control)
     } else if op == "function" {
-        define_function(mut doc.functions,h,body,doc.vars.len(),line)?
+        define_function(mut doc.functions,h,body,if doc.library.is_empty() { doc.vars.len() } else { 0 },doc.library,line)?
     } else if op == "section" && h.len() == 2 {
         let s = read_function_section(mut doc.functions,body,doc.vars,line)?
         doc.sections.insert(name.clone(),move s)
@@ -914,6 +920,8 @@ priv fn include_library(mut doc: Document, libraries: Libraries, row: str, line:
     if !doc.imported.insert(path.clone()) { return }
     let .Some(text) = libraries.files.get_view(path) else { fail problem(line,"missing library '$path'") }
     let previous = doc.library.clone()
+    let previous_visible = doc.functions.visible.clone()
+    doc.functions.visible = Set.new()
     doc.library = path.clone()
     let at: u64 = 0
     let n: u64 = 0
@@ -927,10 +935,15 @@ priv fn include_library(mut doc: Document, libraries: Libraries, row: str, line:
         let head = words(item.split("=")[0])
         if item.len() > 2048 || head.is_empty() { fail problem(n,"$path: invalid library line") }
         if head[0] == "import" {
+            let dependency = import_path(path,item,n)?
             include_library(mut doc,libraries,item,n)?
+            doc.functions.visible.insert(dependency.clone())
+            for candidate in libraries.files.keys_view() {
+                if libraries.dependencies.contains("$dependency\n$candidate") { doc.functions.visible.insert(candidate.clone()) }
+            }
         } else {
-            if head[0] != "component" && head[0] != "member" && head[0] != "socket" {
-                fail problem(n,"$path: libraries allow only import, component, member and socket")
+            if head[0] != "component" && head[0] != "member" && head[0] != "socket" && head[0] != "function" {
+                fail problem(n,"$path: libraries allow only import, component, member, socket and function")
             }
             declaration(mut doc,item,n,start+raw.len()) catch {
                 Invalid { code,message,detail } => fail Invalid { code,message:"$path: $message",detail },
@@ -938,6 +951,7 @@ priv fn include_library(mut doc: Document, libraries: Libraries, row: str, line:
         }
     }
     doc.current_component = ""
+    doc.functions.visible = move previous_visible
     doc.library = move previous
 }
 
