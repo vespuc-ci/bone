@@ -1,0 +1,9 @@
+model ProfileJoin
+control rise = 40mm
+range rise = 20mm, 80mm
+paint body = 0.3,0.5,0.7
+paint brass = 0.8,0.5,0.2
+section outline = -12mm:-8mm,12mm:-8mm,12mm:8mm,-12mm:8mm
+part base body = box 40mm,4mm,32mm,0mm
+part post body = extrude outline,rise | follow base.end
+part cap brass = box 32mm,4mm,24mm,0mm | follow post.end

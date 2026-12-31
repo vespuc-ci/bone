@@ -1,0 +1,17 @@
+# Resize span, then set lift to 0mm to seat only the right cap.
+model MeasureJoin
+paint stock = 0.3,0.36,0.42
+paint hardware = 0.58,0.35,0.16,0.4,0.32
+control span = 40mm
+range span = 30mm,60mm
+control lift = 3mm
+range lift = -3mm,6mm
+component rail length = box 20mm,length,16mm,0mm
+socket mount = 4mm,length,-2mm
+part beam stock = rail span | at 80mm,20mm,10mm | rotate 17deg,20deg,35deg | mirror x
+part cap hardware = box 6mm,5mm,6mm,0mm | follow beam.mount,0mm,lift,0mm
+part leftCap hardware = box 6mm,5mm,6mm,0mm | follow beam_mirror.mount
+# This deliberate gap is measured, not declared as an expected contact.
+part stop stock = box 6mm,4mm,6mm,0mm | follow beam.mount,0mm,12mm,0mm
+part foot stock = box 28mm,8mm,24mm,0mm
+part pad hardware = box 14mm,4mm,12mm,0mm | follow foot.end

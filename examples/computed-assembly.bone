@@ -1,0 +1,28 @@
+# rules function import section extrude sweep member socket follow
+model ComputedAssembly
+import = computed-sections.bone
+paint finish = 0.18,0.44,0.55,0.25,0.4
+paint tip = 0.72,0.42,0.17,0.25,0.38
+
+# Name each computed ring before using it in a shape. Both rings use the
+# same sample count and starting angle so the sweep can transition between them.
+section wide = fluted(15mm,3mm,4)
+section narrow = fluted(10mm,2mm,4)
+path bend = (0mm,0mm,0mm), spline (0mm,25mm,0mm) (0mm,55mm,20mm) (0mm,80mm,20mm)
+part curved finish = sweep wide,bend,narrow | at 80mm,0mm,0mm
+
+# Named sections are document-level values; pass the extrusion length, not
+# the section name, through the nested components. The socket follows the end.
+component stem rise = extrude wide,rise
+socket top = 0mm,rise,0mm
+component mount rise = frame
+member shaft finish = stem rise | at 0mm,8mm,0mm
+
+# Edit control:left_rise from 42mm to 62mm. Only left.shaft and left_tip
+# should change; the right assembly and curved sweep reuse the unchanged ring.
+control left_rise = 42mm
+range left_rise = 30mm,70mm
+part left finish = mount left_rise | rotate 0deg,0deg,20deg
+part right finish = mount 54mm | at -75mm,0mm,0mm
+part left_tip tip = cylinder 10mm,5mm,0mm | follow left.shaft.top
+part right_tip tip = cylinder 10mm,5mm,0mm | follow right.shaft.top

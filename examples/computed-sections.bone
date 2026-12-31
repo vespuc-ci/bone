@@ -1,0 +1,3 @@
+# Source-only library. The caller supplies the radius, lobe height and lobe count.
+# Sample one ring in order. ifpos rounds only the outward half of each lobe.
+function fluted radius:length depth:length lobes:scalar -> section = for k in 48; let turn:angle 360deg*k/48; let wave:scalar cos(turn*lobes); let rise:length ifpos(wave,depth*wave,0mm); yield rotate(radius+rise,0mm,turn)
