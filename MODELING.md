@@ -2,6 +2,10 @@
 
 Run `./out/csbone rules` to list topics by group. Ask for just the operations you need: `./out/csbone rules on` also explains `machine` and `face`. Shared prerequisites appear once.
 
+## Choose a technique
+
+Start with `./out/csbone rules techniques`, then `./out/csbone rules profile-join` for a small, measurable section extrusion and attached cap. Use `rules section extrude follow control range feature evidence` for the relevant syntax. The workflow compares a fixed base, a growing post and its following cap before and after a narrow edit; it also demonstrates recovery from an out-of-range value. Reopen the GLBs to verify the geometry, not just the reported frames. Contact evidence does not establish visual quality.
+
 ## Start without an existing model
 
 The starter returns one complete recipe in `example`. Save it to a fresh path with `jq`. The cap follows the stem's end, so changing the height moves the cap without changing its thickness.

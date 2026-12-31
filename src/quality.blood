@@ -259,7 +259,128 @@ priv fn part_quality(part: Part) -> PartQuality {
 @derive(std.Json)
 priv struct MeshQuality {
     schema_version: u64, style: str, mesh: str, triangles: u64, vertices: u64,
-    parts: Vec<PartQuality>, contacts: ContactReport, coverage: Vec<str>
+    parts: Vec<PartQuality>, contacts: ContactReport, coverage: Vec<str>,
+    @std.Json(omit_empty) expected_contact: Option<ExpectedContact> = .None
+}
+
+@derive(std.Json)
+priv struct ExpectedContact {
+    first: str, second: str, expected: str = "contact", observed: str, outcome: str,
+    @std.Json(omit_empty) support: Option<ContactSupport> = .None
+}
+
+@derive(std.Json)
+priv struct ContactSupport {
+    axis_world: Vec<f64>, projected_gap_mm: f64
+}
+
+priv const QUALITY_SUPPORT_TRIANGLES: u64 = 16
+priv const QUALITY_SUPPORT_POINTS: u64 = 16384
+
+priv fn quality_projection(mesh: Mesh, origin: Point, axis: Point) -> (f64,f64) {
+    let lo = std.f64.MAX
+    let hi = -std.f64.MAX
+    for p in mesh.points {
+        let value = dot(sub(p,origin),axis)
+        lo = std.num.min(lo,value)
+        hi = std.num.max(hi,value)
+    }
+    (lo,hi)
+}
+
+priv fn quality_support_axes(mesh: Mesh, mut axes: Vec<Point>) {
+    let tris = mesh.indices.len()/3
+    let count = std.num.min(tris,QUALITY_SUPPORT_TRIANGLES)
+    for i in 0..count {
+        let n = feature_normal(contact_triangle(mesh,i*tris/count))
+        let size = length(n)
+        if std.f64.is_finite(size) && size >= 1.0e-24 { axes.push(mul(n,1.0/size)) }
+    }
+}
+
+// Select a candidate normal from actual placed triangles. The candidate search
+// is sampled; each projection checks every vertex of both meshes.
+priv fn quality_contact_support(a: Mesh, b: Mesh, origin: Point) -> Option<ContactSupport> {
+    let axes: Vec<Point> = []
+    quality_support_axes(a,mut axes)
+    quality_support_axes(b,mut axes)
+    let best = -std.f64.MAX
+    let result: Option<ContactSupport> = .None
+    for axis in axes {
+        let (alo,ahi) = quality_projection(a,origin,axis)
+        let (blo,bhi) = quality_projection(b,origin,axis)
+        let forward = blo-ahi
+        let backward = alo-bhi
+        let gap = std.num.max(forward,backward)*1000.0
+        if gap <= best { continue }
+        best = gap
+        result = .Some(ContactSupport { axis_world:components(if forward >= backward { axis } else { mul(axis,-1.0) }),projected_gap_mm:gap })
+    }
+    result
+}
+
+priv fn quality_contact_mesh(src: Mesh, origin: Point, axes: Basis) -> Mesh {
+    let points: Vec<Point> = []
+    for p in src.points {
+        let v = sub(p,origin)
+        points.push(xyz(dot(v,axes.x),dot(v,axes.y),dot(v,axes.z)))
+    }
+    Mesh { points:move points,indices:src.indices.clone(),normals:[],uv:[],tangents:[],material:src.material }
+}
+
+priv fn quality_refine_contact(parts: Vec<Part>, quality: Vec<PartQuality>, mut contacts: ContactReport) -> Option<ContactSupport> {
+    let pair = contacts.pairs[0]
+    if pair.status != "unchecked" && pair.status != "separated" { return .None }
+    let ids: Vec<u64> = []
+    for name in [pair.first.clone(),pair.second.clone()] {
+        for i in 0..parts.len() { if parts[i].name == name { ids.push(i); break } }
+    }
+    let a = parts[ids[0]].mesh
+    let b = parts[ids[1]].mesh
+    if a.points.is_empty() || b.points.is_empty() || a.points.len()+b.points.len() > QUALITY_SUPPORT_POINTS ||
+        quality[ids[0]].nonfinite_positions != 0 || quality[ids[1]].nonfinite_positions != 0 { return .None }
+    let origin = a.points[0]
+    let .Some(support) = quality_contact_support(a,b,origin) else { return .None }
+    if support.projected_gap_mm > std.num.max(pair.aabb_gap_mm,CONTACT_TOLERANCE_MM) {
+        if pair.status == "unchecked" { contacts.unchecked_pairs -= 1 }
+        contacts.pairs[0].status = "separated"
+        contacts.pairs[0].coverage = "projected_bounds"
+        contacts.pairs[0].detail = "a sampled triangle normal separates the full projections of both meshes"
+        contacts.pairs[0].repair = "close the gap along the reported support axis, then check the named pair again"
+        return .Some(move support)
+    }
+    if pair.status != "unchecked" || support.projected_gap_mm < -CONTACT_TOLERANCE_MM { return .None }
+
+    // A near-zero projection alone does not prove touching. Rerun the same
+    // bounded narrow phase in a rigid local basis so its bounds can rule
+    // out deeper penetration; keep an unsupported result if it cannot.
+    if a.indices.len()/3+b.indices.len()/3 > CONTACT_MAX_PAIR_TESTS { return .None }
+    let spent: u64 = 0
+    for row in contacts.pairs { spent += row.triangle_tests }
+    let remaining = std.num.min(CONTACT_MAX_TOTAL_TESTS-spent,CONTACT_MAX_PAIR_TESTS-pair.triangle_tests)
+    if remaining == 0 { return .None }
+    let y = feature_point(support.axis_world)
+    let seed = if std.f64.abs(y.x) < 0.9 { RIGHT } else { UP }
+    let x = unit(cross(y,seed))
+    let axes = Basis { x,y,z:cross(x,y) }
+    let local: Vec<Part> = [
+        Part { name:pair.first.clone(),mesh:quality_contact_mesh(a,origin,axes),extra:"" },
+        Part { name:pair.second.clone(),mesh:quality_contact_mesh(b,origin,axes),extra:"" }
+    ]
+    let infos: Vec<ContactPartInfo> = [
+        contact_info(contact_bounds(local[0].mesh),quality[ids[0]]),
+        contact_info(contact_bounds(local[1].mesh),quality[ids[1]])
+    ]
+    let work = ContactWork { global_left:remaining,pair_left:0,done:0 }
+    let check = contact_pair(local,infos,0,1,true,mut work)
+    contacts.pairs[0].triangle_tests += check.triangle_tests
+    if check.status != "contact" { return .None }
+    contacts.unchecked_pairs -= 1
+    contacts.pairs[0].status = "contact"
+    contacts.pairs[0].coverage = check.coverage.clone()
+    contacts.pairs[0].detail = "triangles touch within $CONTACT_TOLERANCE_MM mm; projected bounds along the support axis exclude deeper penetration"
+    contacts.pairs[0].repair = check.repair.clone()
+    .Some(move support)
 }
 
 priv fn enforce_budget(opts: BakeOptions, triangles: u64) fails { Invalid } {
@@ -280,6 +401,19 @@ priv fn mesh_quality(parts: Vec<Part>, style: str, opts: BakeOptions) -> MeshQua
     let reports: Vec<PartQuality> = []
     for part in parts { reports.push(part_quality(part)) }
     let contacts = contact_report(parts,reports,opts.contact)?
+    let expected_contact: Option<ExpectedContact> = if opts.contact.is_empty() { .None } else {
+        let support = quality_refine_contact(parts,reports,mut contacts)
+        let pair = contacts.pairs[0]
+        let outcome = match pair.status {
+            "contact" => "satisfied",
+            "overlap" | "separated" => "violated",
+            _ => "unchecked",
+        }
+        if support.is_some() {
+            contacts.limits.push("Named support: up to $QUALITY_SUPPORT_TRIANGLES sampled triangle normals per part, $QUALITY_SUPPORT_POINTS total vertices. projected_gap_mm is signed along axis_world, not penetration depth or a general surface distance.")
+        }
+        .Some(ExpectedContact { first:pair.first.clone(),second:pair.second.clone(),observed:pair.status.clone(),outcome,support:move support })
+    }
     let coverage: Vec<str> = [
         "Counts cover indexed triangles and vertex records. No material loading or baking; use check for materials.",
         "Finite positions weld within 0.00001 mm using adjacent spatial cells and Euclidean distance; features smaller than this may collapse in the report.",
@@ -296,5 +430,5 @@ priv fn mesh_quality(parts: Vec<Part>, style: str, opts: BakeOptions) -> MeshQua
         }
     }
 
-    MeshQuality { schema_version:1, style:style.clone(), mesh:opts.mesh.clone(), triangles, vertices, parts:move reports, contacts, coverage }
+    MeshQuality { schema_version:1, style:style.clone(), mesh:opts.mesh.clone(), triangles, vertices, parts:move reports, contacts, coverage,expected_contact:move expected_contact }
 }

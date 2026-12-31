@@ -1,0 +1,11 @@
+# rules topology subset. Use this escape hatch when a profile cannot express
+# the desired local change. Four physical vertices define two oriented faces;
+# they share edge 1–2. A named subset lifts only the far corner (vertex 3).
+model ComputedTopology
+control lift = 4mm
+range lift = 0mm,12mm
+function sheet width:length depth:length -> topology = vertices k in 2: vec(width*k,0mm,0mm); vertices k in 2: vec(width*k,0mm,depth); faces k in 1: tri(0,2,1); faces k in 1: tri(1,2,3); subset corner k in 1: index(3)
+topology fold = sheet(30mm,24mm) | move corner,0mm,lift,0mm
+paint finish = 0.24,0.46,0.61,0,0.55
+# This is an open sheet: render it as a part, not as a Boolean volume.
+part panel finish = topology fold
